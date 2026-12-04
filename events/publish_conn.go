@@ -37,6 +37,14 @@ func NewPublishConnection(broker Broker) *PublishConnection {
 	return &PublishConnection{broker: broker, dial: dialPublishing}
 }
 
+// NewNamedPublishConnection is NewPublishConnection with the connection
+// named name in the management UI rather than ConnectionName-publisher
+// (empty names none): for a process whose publishing connection already has
+// a name of its own that ops and the contracts know it by.
+func NewNamedPublishConnection(broker Broker, name string) *PublishConnection {
+	return &PublishConnection{broker: broker, dial: func(broker Broker) (*amqp.Connection, error) { return Dial(broker, name) }}
+}
+
 // dialPublishing is the publishing connection, ConnectionName-publisher in
 // the management UI (none without a ConnectionName).
 func dialPublishing(broker Broker) (*amqp.Connection, error) {
@@ -44,7 +52,7 @@ func dialPublishing(broker Broker) (*amqp.Connection, error) {
 	if broker.ConnectionName != "" {
 		name = broker.ConnectionName + "-publisher"
 	}
-	return dialAs(broker, name)
+	return Dial(broker, name)
 }
 
 // open is the connection, dialed within ctx when there is none or it was
@@ -98,17 +106,28 @@ func (p *PublishConnection) Close() {
 	closeSoon(conn)
 }
 
+// State is whether the connection is open now, and whether the broker
+// blocks it (a resource alarm; only an open connection is blocked). Neither
+// dials: a connection is dialed when a publish needs it.
+func (p *PublishConnection) State() (open, blocked bool) {
+	if p == nil {
+		return false, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	open = p.conn != nil && !p.conn.IsClosed()
+	return open, open && p.blocked != nil && p.blocked.Load()
+}
+
 // Prometheus is the connection's state: open, and blocked by the broker (a
 // resource alarm).
 func (p *PublishConnection) Prometheus() string {
 	if p == nil {
 		return ""
 	}
-	p.mu.Lock()
-	open, blocked := p.conn != nil && !p.conn.IsClosed(), p.blocked != nil && p.blocked.Load()
-	p.mu.Unlock()
+	open, blocked := p.State()
 	return fmt.Sprintf("# TYPE skylab_events_publishing_connected gauge\nskylab_events_publishing_connected %d\n"+
-		"# TYPE skylab_events_publishing_blocked gauge\nskylab_events_publishing_blocked %d\n", b2i(open), b2i(blocked && open))
+		"# TYPE skylab_events_publishing_blocked gauge\nskylab_events_publishing_blocked %d\n", b2i(open), b2i(blocked))
 }
 
 func b2i(b bool) int {

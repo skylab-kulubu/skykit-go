@@ -189,14 +189,22 @@ func (c *Consumer) Subscribe(s Subscription) error {
 
 // dial is the consumer's connection, Broker.ConnectionName in the
 // management UI.
-func dial(broker Broker) (*amqp.Connection, error) { return dialAs(broker, broker.ConnectionName) }
+func dial(broker Broker) (*amqp.Connection, error) { return Dial(broker, broker.ConnectionName) }
 
-// dialAs connects with the user's credentials passed as SASL PLAIN, never in
-// a URL, so no error or log line can carry the password. With TLS on
-// (Broker) it is AMQP over TLS that verifies the broker's chain and name;
-// the TLS handshake shares the dial's deadline. name is the connection's in
-// the management UI; empty sets none.
-func dialAs(broker Broker, name string) (*amqp.Connection, error) {
+// Dial connects to broker as the consumer and the publishing connection do:
+// the user's credentials passed as SASL PLAIN, never in a URL, so no error
+// or log line can carry the password; AMQP's heartbeat; and with TLS on
+// (Broker) AMQP over TLS that verifies the broker's chain against
+// CACertFile (read again at every dial) and its name against Host, the TLS
+// handshake sharing the dial's deadline. name is the connection's in the
+// management UI; empty sets none.
+//
+// It is for a service that reads a queue with a loop of its own: the
+// connection is the caller's, who closes it, learns of its loss from
+// NotifyClose and dials again after a wait. A broker that is down, refuses
+// the user or cannot show a trusted certificate for Host is an error, never
+// a connection.
+func Dial(broker Broker, name string) (*amqp.Connection, error) {
 	tlsConfig, err := broker.tlsConfig()
 	if err != nil {
 		return nil, err

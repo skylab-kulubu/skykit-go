@@ -430,6 +430,18 @@ func TestBroker(t *testing.T) {
 		}
 	})
 
+	t.Run("a message publisher confirms, names its connection and dials again", func(t *testing.T) {
+		testMessagePublisher(t, broker, config)
+	})
+
+	t.Run("Dial and a message publisher over TLS", func(t *testing.T) {
+		testDialTLS(t, broker, config)
+	})
+
+	t.Run("Dial and a message publisher refuse a broker they cannot verify", func(t *testing.T) {
+		testDialTLSRefused(t, broker, config)
+	})
+
 	t.Run("a resource alarm sends the copies to the DLQ and holds up nothing", func(t *testing.T) {
 		testAlarm(t, broker, config, pool)
 	})

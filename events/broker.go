@@ -9,9 +9,12 @@
 // side, one connection of its own (PublishConnection) with a channel per
 // job: a delivery's copy for a delayed retry to the service's retry exchange
 // (Options.RetryExchange, retry.go) and the service's own events
-// (Publisher), both with publisher confirms. It never declares an exchange
-// or a queue: a service's RabbitMQ user may only read its own queues and
-// write to its retry exchange and its own events' exchange.
+// (Publisher), both with publisher confirms. A process with a queue loop of
+// its own dials as the consumer does (Dial) and publishes other messages,
+// such as commands and their results, with the same confirms
+// (MessagePublisher). It never declares an exchange or a queue: a service's
+// RabbitMQ user may only read its own queues and write to its retry
+// exchange and its own events' exchange.
 //
 // The service keeps what is its own: the switch that turns the consumer on,
 // the queues and their handlers, a decoder for a publisher that does not
