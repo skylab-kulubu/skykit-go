@@ -76,3 +76,39 @@ func (p *Publisher) Close() {
 		p.confirm.close()
 	}
 }
+
+// MessagePublisher publishes any AMQP message on exchange through its own
+// confirm channel on the publishing connection, as Publisher does a
+// service's CloudEvents: one at a time, mandatory, each waited for until
+// the broker confirms it, within ConfirmTimeout, at once refused while the
+// broker blocks the connection. The message goes as the caller made it
+// (properties and headers): for messages that are not a service's outbox
+// rows, such as commands to another process and their results. Publish is
+// safe to call from several goroutines.
+type MessagePublisher struct {
+	exchange string
+	confirm  confirmChannel
+}
+
+// NewMessagePublisher publishes on exchange through conn.
+func NewMessagePublisher(conn *PublishConnection, exchange string) *MessagePublisher {
+	return &MessagePublisher{exchange: exchange, confirm: confirmChannel{conn: conn}}
+}
+
+// Publish sends msg mandatory with routing key key and waits for the
+// broker's confirm: nil only when the broker acked it and did not return it
+// (a message an alternate exchange took counts as routed). Any error leaves
+// the message unsent as far as the caller knows (PublishFailure names why);
+// sending it again is safe when its consumers drop repeats by its id.
+func (p *MessagePublisher) Publish(ctx context.Context, key string, msg amqp.Publishing) error {
+	ctx, cancel := context.WithTimeout(ctx, ConfirmTimeout)
+	defer cancel()
+	return p.confirm.publish(ctx, p.exchange, key, msg)
+}
+
+// Close lets the channel go; the connection is its owner's.
+func (p *MessagePublisher) Close() {
+	if p != nil {
+		p.confirm.close()
+	}
+}

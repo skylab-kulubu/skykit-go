@@ -4,7 +4,7 @@ SKY LAB'ın Go servislerinin (core-backend, skymail-backend, skynotify-backend) 
 
 Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/`) [skylab-kulubu/e-skylab](https://github.com/skylab-kulubu/e-skylab) deposundadır.
 
-> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.3.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `events` (the RabbitMQ consumer of Integration events, the confirmed publisher, delayed retries, TLS, the `skylab_events_*` families), `testkit/postgres` and `testkit/rabbitmq` (a disposable PostgreSQL and RabbitMQ for tests). `v0.x`: the API may still change between minor versions. MIT licensed.
+> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.4.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `events` (the RabbitMQ consumer of Integration events, the confirmed publisher, delayed retries, TLS, the `skylab_events_*` families), `testkit/postgres` and `testkit/rabbitmq` (a disposable PostgreSQL and RabbitMQ for tests). `v0.x`: the API may still change between minor versions. MIT licensed.
 
 ## Paketler
 
@@ -20,7 +20,7 @@ Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/
 ## Kullanım
 
 ```bash
-go get github.com/skylab-kulubu/skykit-go@v0.3.0
+go get github.com/skylab-kulubu/skykit-go@v0.4.0
 ```
 
 Hata işleyici (Fiber v3):
@@ -100,6 +100,8 @@ cleanup.Run(ctx)
 ```
 
 Kendi olaylarını yayımlayan servis: `events.NewPublisher(publishing, "core.events", "core")` ve `Publish` (onay gelene kadar bekler; hata türü `events.PublishFailure`).
+
+Kendi kuyruk döngüsü olan süreç (ör. SkyMail'in Exchange işçisi): `events.Dial(broker, "ad")` tüketicinin bağlantı ayarlarıyla (SASL PLAIN, heartbeat, TLS açıksa zincir ve ad doğrulaması) bağlanır; bağlantı çağıranındır (`NotifyClose` ile kopmayı görür, bekleyip yeniden çağırır). CloudEvents olmayan mesajlar (komut, sonuç) `events.NewMessagePublisher(events.NewNamedPublishConnection(broker, "ad"), "exchange")` ve `Publish(ctx, key, amqp.Publishing)` ile aynı onaylı, mandatory yoldan gider; bağlantı koptuysa sonraki yayın yeniden bağlanır. `publishing.State()` bağlantının açık/engelli durumunu verir.
 
 Test veritabanı ve broker'ı:
 
