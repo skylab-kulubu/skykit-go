@@ -3,12 +3,12 @@ name: Checks
 # Every job on every pull request, every push to main, a manual run
 # (gh workflow run checks.yml --ref <branch>) and once a week on main, as a
 # vulnerability is published without any change here.
-# - static: gofmt, go mod tidy, go vet and staticcheck, on the Go the
-#   services build with.
+# - static: gofmt, go mod tidy, go vet and staticcheck, on the Go go.mod's
+#   toolchain line names (the Go the services build with).
 # - vulncheck: govulncheck on the newest Go. A vulnerability of the standard
 #   library is the toolchain's that builds a service, not this module's; the
 #   module's own dependencies are checked at the versions go.mod requires.
-# - test: go test -race on the services' Go and on the newest, each test
+# - test: go test -race on go.mod's toolchain and on the newest, each test
 #   database in a container of its own (testkit/postgres); no test may skip.
 # One required check: gate.
 on:
@@ -29,11 +29,6 @@ concurrency:
   group: checks-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  # The newest 1.25 patch release, which the services build with
-  # (golang:1.25-alpine). go.mod's `go 1.25.0` is only the minimum.
-  GO_VERSION: "1.25"
-
 jobs:
   static:
     runs-on: ubuntu-latest
@@ -41,10 +36,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # go.mod's toolchain line (go1.27.4), the Go the services' images build
+      # with; its `go 1.27.0` line is only the minimum.
       - uses: actions/setup-go@v7
         with:
-          go-version: ${{ env.GO_VERSION }}
-          check-latest: true
+          go-version-file: go.mod
           cache-dependency-path: |
             go.sum
             tools/go.sum
@@ -90,13 +86,13 @@ jobs:
         run: go tool -modfile=tools/go.mod govulncheck ./...
 
   test:
-    name: test (go ${{ matrix.go }})
+    name: test (go ${{ matrix.go == 'go.mod' && 'from go.mod' || matrix.go }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.25", stable]
+        go: [go.mod, stable]
     steps:
       # The tests pull what they need on first use; starting the pulls now,
       # while Go builds, keeps them off the tests' clock.
@@ -110,8 +106,9 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: ${{ matrix.go }}
-          check-latest: true
+          go-version-file: ${{ matrix.go == 'go.mod' && 'go.mod' || '' }}
+          go-version: ${{ matrix.go != 'go.mod' && matrix.go || '' }}
+          check-latest: ${{ matrix.go != 'go.mod' }}
 
       - name: go test -race
         shell: bash
