@@ -98,7 +98,8 @@ jobs:
       # while Go builds, keeps them off the tests' clock.
       - name: Start fetching the images the tests use
         run: |
-          for image in postgres:17-alpine postgres:18-alpine; do
+          for image in postgres:17-alpine postgres:18-alpine \
+            rabbitmq:4.2-management-alpine@sha256:643139a7e9b4d7e2c1d6a06295d0296c3c58e5de7666a09630b4564a15c951cd; do
             nohup docker pull --quiet "$image" >/dev/null 2>&1 &
           done
 

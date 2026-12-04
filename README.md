@@ -4,7 +4,7 @@ SKY LAB'ın Go servislerinin (core-backend, skymail-backend, skynotify-backend) 
 
 Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/`) [skylab-kulubu/e-skylab](https://github.com/skylab-kulubu/e-skylab) deposundadır.
 
-> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.1.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `testkit/postgres` (a disposable PostgreSQL for tests). `v0.x`: the API may still change between minor versions. MIT licensed.
+> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.3.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `events` (the RabbitMQ consumer of Integration events, the confirmed publisher, delayed retries, TLS, the `skylab_events_*` families), `testkit/postgres` and `testkit/rabbitmq` (a disposable PostgreSQL and RabbitMQ for tests). `v0.x`: the API may still change between minor versions. MIT licensed.
 
 ## Paketler
 
@@ -13,14 +13,14 @@ Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/
 | [`problem`](problem) | RFC 9457 hata gövdesi (`application/problem+json`): `Problem` yazar ve okur (Fiber `Send`, net/http `Write`); servisin döndürdüğü `Error` (kod, ileti, parametre, `Retry-After`) ve ortak `server.*` hata kataloğu. `instance` isteğin yolu, sorgusuz. | skymail, skynotify `internal/apperrors`; core `internal/handlers/problem.go` |
 | [`health`](health) | Hazırlık (`Readiness`): görev kapanmıyor ve kendi veritabanı cevap veriyor mu; tek ping'i bütün çağıranlar paylaşır, cevap 1 sn yeniden kullanılır, kapanışta `Drain`. `skylab_readiness_database_failures_total`. | core, skymail, skynotify `internal/health` |
 | [`outboxmetrics`](outboxmetrics) | Giden kutularının ortak ölçüleri: `skylab_outbox_pending`, `_oldest_pending_seconds`, `_given_up_total`, `_read_errors_total`, `_last_read_timestamp_seconds`. Vazgeçme sayacı (`Counters`), veritabanından okunan birikim (`Gauges`), tablo başına tek sorgu (`Query`, `PostgresReader`). İsteğe bağlı `kind` etiketi. | core `internal/outbox`; skymail `internal/notices/metrics.go` |
+| [`events`](events) | RabbitMQ olay altyapısı (ADR-0071): tüketici (servisin açtığı kuyrukları okur, olayı kaynağı ve kimliğiyle `consumed_events`'e işleyicinin işlemiyle aynı veritabanı işleminde yazar; tekrar teslim ikinci etki yapmaz), CloudEvents 1.0 (yapılı ve ikili kip), süreç içi ve gecikmeli yeniden deneme (bekleme kuyrukları, servisin yeniden deneme exchange'i), DLQ, yayıncı onaylı (publisher confirms, mandatory) ayrı yayın bağlantısı, kaynak alarmında bekletmeyen yayın, TLS (`RABBITMQ_TLS`, `RABBITMQ_CA_CERT_FILE`; zincir ve ad doğrulaması), `consumed_events` temizliği. Ölçüler her serviste `skylab_events_*`. | core `internal/events` (taşındı), skymail `internal/events` (kopya) |
 | [`testkit/postgres`](testkit/postgres) | Testler için tek kullanımlık PostgreSQL: testin kendi kabı (`docker run`, veri tmpfs'te, kap `-v` ile silinir) ya da ortamın gösterdiği sunucuda testin kendi veritabanı. Docker yoksa test atlanır. | core, skymail, skynotify `internal/testpostgres` |
-
-Sırada (ayrı PR): `events` (RabbitMQ tüketicisi, yayıncı, gecikmeli yeniden deneme, `skylab_events_*`) ve `testkit/rabbitmq`; core-backend #537 ve skymail-backend #21 birleşince taşınır.
+| [`testkit/rabbitmq`](testkit/rabbitmq) | Testler için tek kullanımlık RabbitMQ 4 (Keycloak testleriyle aynı imaj ve özet): düz AMQP ve TLS dinleyicisi (platformunki gibi iki katmanlı CA'dan sertifika), yönetici kanalı, `rabbitmqctl`, kullanıcı ekleme. Docker yoksa test atlanır. | core, skymail `internal/testrabbitmq` |
 
 ## Kullanım
 
 ```bash
-go get github.com/skylab-kulubu/skykit-go@v0.1.0
+go get github.com/skylab-kulubu/skykit-go@v0.3.0
 ```
 
 Hata işleyici (Fiber v3):
@@ -74,13 +74,49 @@ done := gauges.Maintain(ctx, outboxmetrics.DefaultRefreshInterval, func(err erro
 // /v1/metrics: gauges.Prometheus() + GivenUp.Prometheus()
 ```
 
-Test veritabanı:
+Olaylar (servis kendi anahtarını, kuyruklarını, işleyicilerini ve yeniden deneme exchange'ini tutar):
+
+```go
+import "github.com/skylab-kulubu/skykit-go/events"
+
+broker, err := events.BrokerFromEnv(os.Getenv) // RABBITMQ_HOST, _PORT, _VHOST, _USERNAME, _PASSWORD, _TLS, _CA_CERT_FILE
+if err != nil {
+	log.Fatal(err) // değişkenin adını söyler, değerini değil
+}
+broker.ConnectionName = "skymail-backend" // yönetim arayüzünde; yayın bağlantısı skymail-backend-publisher
+
+store := events.NewPostgres(pool) // consumed_events: tablo servisin kendi göçünde (events.Schema)
+publishing := events.NewPublishConnection(broker)
+consumer, err := events.NewConsumer(broker, store, events.Options{
+	RetryExchange: "skymail.retry", // zorunlu
+	Publishing:    publishing,
+	Logf:          log.Printf,
+})
+err = consumer.Subscribe(events.Subscription{Queue: "skymail.core", Handle: handle})
+done := consumer.Run(ctx)
+cleanup := events.NewRetention(store, log.Printf)
+cleanup.Run(ctx)
+// /v1/metrics: consumer.Prometheus() + cleanup.Prometheus() + publishing.Prometheus()
+```
+
+Kendi olaylarını yayımlayan servis: `events.NewPublisher(publishing, "core.events", "core")` ve `Publish` (onay gelene kadar bekler; hata türü `events.PublishFailure`).
+
+Test veritabanı ve broker'ı:
 
 ```go
 var fixture = postgres.Fixture{Name: "skymail", ImageEnv: "SKYMAIL_TEST_POSTGRES_IMAGE", Memory: "512m"}
 
 func TestSomething(t *testing.T) {
 	pool := fixture.Start(t)
+	// ...
+}
+
+var brokerFixture = rabbitmq.Fixture{Name: "skymail", ImageEnv: "SKYMAIL_TEST_RABBITMQ_IMAGE"}
+
+func TestBroker(t *testing.T) {
+	broker := brokerFixture.Start(t) // broker.Host, Port, TLSPort, CAFile
+	broker.AddUser(t, "skymail_test", "parola", "^$", `^skymail\.retry$`, `^skymail\.[a-z]+$`)
+	admin := broker.Admin(t)
 	// ...
 }
 ```
@@ -93,7 +129,7 @@ Belgeler: `go doc github.com/skylab-kulubu/skykit-go/<paket>` ya da [pkg.go.dev]
 - `v0.x` kararlı sürüm öncesidir: kıran değişiklik minor sürümde (`v0.2.0`) gelir, release notu "kıran" diye yazar. Kararlı olunca `v1.0.0`; ondan sonra kıran değişiklik `/v2` modül yolu ister.
 - Etiket değişmez: proxy bir etiketi bir kez önbelleğe alır. Yanlış sürüm silinmez ya da yeniden yazılmaz; go.mod'a `retract` ve yeni yama sürümü.
 - Servisler Dependabot'un haftalık gruplu PR'ıyla yükseltir (ADR-0064). Servisler arası uyumu modül sürümü değil sözleşme (AsyncAPI) sağlar.
-- Go sürümü: go.mod'daki `go 1.25.0` en düşük sürümdür, servislerin derlediği Go. CI testleri hem bununla hem en yeni Go ile koşar.
+- Go sürümü: go.mod'daki `go 1.27.0` en düşük sürümdür, servislerin derlediği Go. CI testleri hem bununla hem en yeni Go ile koşar.
 
 ## Katkı
 
