@@ -313,7 +313,12 @@ func TestDeliverLogsNoPersonalDataFromHandlerErrors(t *testing.T) {
 			want: `handler panicked with a string`,
 		},
 		"a runtime panic": {
-			fail: func() error { var m map[string]int; m["x"]++; return nil },
+			fail: func() error {
+				var m map[string]int
+				//lint:ignore SA5000 the test needs a runtime error's panic
+				m["x"]++
+				return nil
+			},
 			want: `handler panicked: assignment to entry in nil map`,
 		},
 		"a retry": {
