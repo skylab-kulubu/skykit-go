@@ -1,0 +1,7 @@
+# Local development across this module and a service (CONTRIBUTING.md).
+go.work
+go.work.sum
+
+# Test and coverage output.
+*.out
+*.test

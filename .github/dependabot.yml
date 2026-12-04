@@ -1,0 +1,23 @@
+# Weekly, one grouped pull request per ecosystem (ADR-0064, karar 4: the
+# update bot is Dependabot). gomod covers the module and the checks' tools
+# (tools/go.mod); github-actions the workflows' actions.
+version: 2
+updates:
+  - package-ecosystem: "gomod"
+    directories:
+      - "/"
+      - "/tools"
+    schedule:
+      interval: "weekly"
+    groups:
+      go-modules:
+        patterns:
+          - "*"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

@@ -1,0 +1,146 @@
+name: Checks
+
+# Every job on every pull request, every push to main, a manual run
+# (gh workflow run checks.yml --ref <branch>) and once a week on main, as a
+# vulnerability is published without any change here.
+# - static: gofmt, go mod tidy, go vet and staticcheck, on the Go the
+#   services build with.
+# - vulncheck: govulncheck on the newest Go. A vulnerability of the standard
+#   library is the toolchain's that builds a service, not this module's; the
+#   module's own dependencies are checked at the versions go.mod requires.
+# - test: go test -race on the services' Go and on the newest, each test
+#   database in a container of its own (testkit/postgres); no test may skip.
+# One required check: gate.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Mondays at 05:23 UTC, on main.
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run; pushes, the schedule
+# and manual runs are never cancelled.
+concurrency:
+  group: checks-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The newest 1.25 patch release, which the services build with
+  # (golang:1.25-alpine). go.mod's `go 1.25.0` is only the minimum.
+  GO_VERSION: "1.25"
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt-formatted:"
+            echo "$unformatted"
+            gofmt -d .
+            exit 1
+          fi
+
+      # go.mod and go.sum say exactly what the code needs: what the module
+      # proxy serves is what was tested.
+      - name: go mod tidy
+        run: |
+          go mod tidy -diff
+          (cd tools && go mod tidy -diff)
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: staticcheck
+        run: go tool -modfile=tools/go.mod staticcheck ./...
+
+  vulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+
+      - name: govulncheck
+        run: go tool -modfile=tools/go.mod govulncheck ./...
+
+  test:
+    name: test (go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.25", stable]
+    steps:
+      # The tests pull what they need on first use; starting the pulls now,
+      # while Go builds, keeps them off the tests' clock.
+      - name: Start fetching the images the tests use
+        run: |
+          for image in postgres:17-alpine postgres:18-alpine; do
+            nohup docker pull --quiet "$image" >/dev/null 2>&1 &
+          done
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+
+      - name: go test -race
+        shell: bash
+        run: go test -race -count=1 -timeout 10m -v ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+
+      # A test that cannot reach Docker skips itself and the run stays green,
+      # which would mean the database tests did not run. Fail on any skip.
+      - name: No test may skip
+        run: |
+          if grep -E '^\s*--- SKIP' "$RUNNER_TEMP/test.log"; then
+            echo "A test was skipped (often for want of Docker); see above."
+            exit 1
+          fi
+
+  # The one required check: every job above passed.
+  gate:
+    if: always()
+    needs: [static, vulncheck, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key)=\(.value.result)"' <<<"$NEEDS"
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success") | .key' <<<"$NEEDS")
+          if [[ -n $bad ]]; then
+            echo "did not pass: $bad" >&2
+            exit 1
+          fi
