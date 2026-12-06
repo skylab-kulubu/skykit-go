@@ -10,7 +10,8 @@
 
 - Modül hiçbir servis paketini içe aktarmaz. Servise özgü ad, sabit, kuyruk ya da metrik öneki parametredir (`Fixture.Name`, `outboxmetrics.Outbox`), sabit değil.
 - Bir ölçünün adı her serviste aynıdır (`skylab_*`); servis kazıma hedefinden ayrılır, etiketten değil. Etiketlerde kişi, adres, kimlik ya da grup yolu olmaz.
-- Bağımlılık az: standart kütüphane, Fiber v3, pgx v5, amqp091-go (RabbitMQ'nun Go istemcisi). Yeni bir bağımlılık tüketicilerin hepsine gelir; gerekçesi PR'da yazar.
+- Bağımlılık az: standart kütüphane, Fiber v3, pgx v5, amqp091-go (RabbitMQ'nun Go istemcisi), OpenTelemetry Go (API, SDK ve OTLP/HTTP iz dışa aktarıcısı; `obs` ve `events`), google/uuid. Yeni bir bağımlılık tüketicilerin hepsine gelir; gerekçesi PR'da yazar.
+- Ölçü aileleri client_golang olmadan, `internal/prom` metin yazıcısıyla yazılır. Log ve span özniteliklerinde ham yol, sorgu dizesi, IP, e-posta ve hata metni olmaz (route şablonu, hata türü olur).
 - go.mod'daki gereksinimler en düşük sürümdür (Go'nun MVS'i): bir bağımlılığı yalnız gerektiğinde (düzeltme, güvenlik) yükseltin, tüketicilerin hepsini de yükseltir.
 - Kod ve yorumlar İngilizce (servislerle aynı); README, CONTRIBUTING, PR ve release notları Türkçe.
 - Başka bir depodan gelen dosyanın başına kaynağı (depo@commit, dosya) yazılır; MIT telifli kaynakta telif satırı ve [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) tablosu.

@@ -13,6 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Outcomes of a delivery, the label of skylab_events_consumed_total.
@@ -69,9 +72,10 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 	if d.Redelivered {
 		c.metrics.redelivered(s.Queue)
 	}
+	routingKey := routingKeyOf(d, c.retryExchange)
 	event, err := s.Decode(Message{
 		Body: d.Body, ContentType: d.ContentType, MessageID: d.MessageId,
-		Type: d.Type, AppID: d.AppId, Headers: d.Headers, RoutingKey: routingKeyOf(d, c.retryExchange),
+		Type: d.Type, AppID: d.AppId, Headers: d.Headers, RoutingKey: routingKey,
 	})
 	if err != nil {
 		c.logf(`{"event":"events_dead_lettered","level":"warn","queue":%q,"reason":%q,"error":%q}`, s.Queue, ReasonInvalidEnvelope, c.errorText(err))
@@ -83,6 +87,10 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 		return
 	}
 	event.Queue, event.Redelivered = s.Queue, d.Redelivered
+	// The handler runs in the consumer span, a child of the publisher's
+	// traceparent: what it calls and publishes continues the trace.
+	ctx, span := startProcess(ctx, event, routingKey)
+	defer span.End()
 	if event.Legacy {
 		c.metrics.legacy(s.Queue)
 		c.logf(`{"event":"events_legacy_envelope","queue":%q,"type":%q,"id":%q}`, s.Queue, event.Type, event.ID)
@@ -105,6 +113,7 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 				return
 			}
 			c.metrics.consumed(s.Queue, outcome)
+			span.SetAttributes(attribute.String("skylab.events.outcome", outcome))
 			c.logf(`{"event":"events_handled","queue":%q,"type":%q,"id":%q,"outcome":%q%s}`,
 				s.Queue, event.Type, event.ID, outcome, traceField(event))
 			return
@@ -122,6 +131,10 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 		case attempt >= len(c.retryDelays):
 			var settled bool
 			if reason, settled = c.retryLater(ctx, s, d, event, err); settled {
+				if ctx.Err() == nil {
+					span.SetAttributes(attribute.String("skylab.events.outcome", OutcomeDelayed))
+					span.SetStatus(codes.Error, OutcomeDelayed)
+				}
 				return
 			}
 		}
@@ -133,9 +146,12 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 				return
 			}
 			c.metrics.deadLettered(s.Queue, reason)
+			span.SetAttributes(attribute.String("skylab.events.outcome", OutcomeDeadLettered), attribute.String("skylab.events.dlq_reason", reason))
+			span.SetStatus(codes.Error, reason)
 			return
 		}
 		c.metrics.retried(s.Queue)
+		span.AddEvent("retry", trace.WithAttributes(attribute.Int("skylab.events.attempt", attempt+1)))
 		c.logf(`{"event":"events_retry","level":"warn","queue":%q,"type":%q,"id":%q,"attempt":%d,"error":%q%s}`,
 			s.Queue, event.Type, event.ID, attempt+1, c.errorText(err), traceField(event))
 		if !sleep(ctx, c.retryDelays[attempt]) {
