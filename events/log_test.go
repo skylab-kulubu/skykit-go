@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	amqp "github.com/rabbitmq/amqp091-go"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -188,4 +189,38 @@ type failingStore struct{ *memoryStore }
 
 func (failingStore) DeleteBefore(context.Context, time.Time) (int64, error) {
 	return 3, errors.New("disk full")
+}
+
+// A connection's error reaches the line masked as a handler's is: an IPv4
+// address (a dial error names the broker's) as [ip], the password redacted.
+func TestConsumerConnectFailedMasksTheError(t *testing.T) {
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	c := newConsumer(Broker{Host: "h", Port: 5672, Username: "u", Password: "the-password"}, &memoryStore{}, Options{
+		Logger:     slog.New(slog.NewJSONHandler(lockedWriter{&mu, &buf}, nil)),
+		MinBackoff: time.Millisecond, MaxBackoff: time.Millisecond,
+	})
+	c.dial = func(Broker) (*amqp.Connection, error) {
+		return nil, errors.New("dial tcp 10.0.1.5:5671: refused for the-password")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := c.Run(ctx)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		text := buf.String()
+		mu.Unlock()
+		if strings.Contains(text, "events_connect_failed") {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	line := strings.Split(buf.String(), "\n")[0]
+	if !strings.Contains(line, `"error":"dial tcp [ip]:5671: refused for [redacted]"`) {
+		t.Fatalf("line = %s", line)
+	}
 }

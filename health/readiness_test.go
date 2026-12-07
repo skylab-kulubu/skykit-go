@@ -195,7 +195,7 @@ func TestReadinessLogger(t *testing.T) {
 	}})
 	type key struct{}
 	ctx := context.WithValue(context.Background(), key{}, "request")
-	db.set(errors.New("down"))
+	db.set(errors.New("dial tcp 10.0.1.5:5432: connection refused"))
 	_ = r.Check(ctx)
 	c.advance(health.DefaultMaxAge)
 	db.set(nil)
@@ -211,7 +211,7 @@ func TestReadinessLogger(t *testing.T) {
 		}
 		got = append(got, m)
 	}
-	if len(got) != 2 || got[0]["level"] != "WARN" || got[0]["error"] != "health: database: down" || got[1]["level"] != "INFO" || got[1]["error"] != nil {
+	if len(got) != 2 || got[0]["level"] != "WARN" || got[0]["error"] != "health: database: dial tcp [ip]:5432: connection refused" || got[1]["level"] != "INFO" || got[1]["error"] != nil {
 		t.Fatalf("lines %v", got)
 	}
 	if !strings.Contains(got[0]["msg"].(string), "not ready") || !strings.Contains(got[1]["msg"].(string), "ready again") {

@@ -7,13 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"runtime"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/skylab-kulubu/skykit-go/internal/safetext"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -179,7 +177,7 @@ func (c *Consumer) retryLater(ctx context.Context, s *subscription, d amqp.Deliv
 			return "", true
 		}
 		c.log.line(ctx, slog.LevelWarn, "events_retry_unavailable", append(eventAttrs(s, event),
-			slog.String("wait_queue", waitQueue), slog.String("error", c.redact(err)))...)
+			slog.String("wait_queue", waitQueue), slog.String("error", c.errorText(err)))...)
 		return ReasonRetryUnavailable, false
 	}
 	if err := d.Ack(false); err != nil {
@@ -239,13 +237,8 @@ func AfterCommit(ctx context.Context, fn func()) {
 }
 
 func (c *Consumer) ackFailed(ctx context.Context, s *subscription, err error) {
-	c.log.line(ctx, slog.LevelWarn, "events_settle_failed", slog.String("queue", s.Queue), slog.String("error", c.redact(err)))
+	c.log.line(ctx, slog.LevelWarn, "events_settle_failed", slog.String("queue", s.Queue), slog.String("error", c.errorText(err)))
 }
-
-var (
-	emailLike = regexp.MustCompile(`[^\s@"'<>(),;:]+@[^\s@"'<>(),;:]+\.[A-Za-z]{2,}`)
-	ipv4Like  = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
-)
 
 // errorText is a handler's error as its log line carries it. Handlers wrap
 // their errors with ids, but what they wrap can quote personal data: a
@@ -270,22 +263,9 @@ func SafeErrorText(err error) string {
 }
 
 func maskErrorText(err error, text string) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		safe := "PostgreSQL error (SQLSTATE " + pgErr.Code + ")"
-		if pgErr.ConstraintName != "" {
-			safe = "PostgreSQL error (SQLSTATE " + pgErr.Code + ", constraint " + pgErr.ConstraintName + ")"
-		}
-		if inner := pgErr.Error(); strings.Contains(text, inner) {
-			text = strings.ReplaceAll(text, inner, safe)
-		} else {
-			text = safe
-		}
-	}
 	var p panicError
 	if errors.As(err, &p) {
-		text = p.logText()
+		return safetext.Addresses(p.logText())
 	}
-	text = emailLike.ReplaceAllString(text, "[e-mail]")
-	return ipv4Like.ReplaceAllString(text, "[ip]")
+	return safetext.Mask(err, text)
 }

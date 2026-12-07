@@ -271,3 +271,26 @@ func (r *resourceRecorder) OnStart(context.Context, sdktrace.ReadWriteSpan) {}
 func (r *resourceRecorder) OnEnd(s sdktrace.ReadOnlySpan)                   { r.resource = s.Resource().Attributes() }
 func (r *resourceRecorder) Shutdown(context.Context) error                  { return nil }
 func (r *resourceRecorder) ForceFlush(context.Context) error                { return nil }
+
+// OTEL_TRACES_EXPORTER=otlp without an endpoint exports nothing (the OTLP
+// default, localhost:4318, is never dialled); an endpoint of only spaces is
+// no endpoint.
+func TestSetupOTLPNeedsAnEndpoint(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"otlp, no endpoint":         {"OTEL_TRACES_EXPORTER": "otlp"},
+		"otlp, blank endpoint":      {"OTEL_TRACES_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_ENDPOINT": "  "},
+		"no exporter, blank traces": {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": " \t"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t, env)
+			if _, export, err := newProvider(context.Background(), Config{}); err != nil || export {
+				t.Fatalf("export = %v, err = %v; want no exporter", export, err)
+			}
+		})
+	}
+	c := newCollector(t)
+	cleanEnv(t, map[string]string{"OTEL_TRACES_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": c.url + "/v1/traces"})
+	if _, export, err := newProvider(context.Background(), Config{}); err != nil || !export {
+		t.Fatalf("export = %v, err = %v; want the exporter", export, err)
+	}
+}

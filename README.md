@@ -105,7 +105,11 @@ Kendi olaylarını yayımlayan servis: `events.NewPublisher(publishing, "core.ev
 
 Kendi kuyruk döngüsü olan süreç (ör. SkyMail'in Exchange işçisi): `events.Dial(broker, "ad")` tüketicinin bağlantı ayarlarıyla (SASL PLAIN, heartbeat, TLS açıksa zincir ve ad doğrulaması) bağlanır; bağlantı çağıranındır (`NotifyClose` ile kopmayı görür, bekleyip yeniden çağırır). CloudEvents olmayan mesajlar (komut, sonuç) `events.NewMessagePublisher(events.NewNamedPublishConnection(broker, "ad"), "exchange")` ve `Publish(ctx, key, amqp.Publishing)` ile aynı onaylı, mandatory yoldan gider; bağlantı koptuysa sonraki yayın yeniden bağlanır. `publishing.State()` bağlantının açık/engelli durumunu verir. Böyle bir döngü her mesajı tüketicinin span'iyle işler: `ctx, span := events.StartProcess(ctx, events.Event{Queue: q, ID: d.MessageId, Type: d.Type, TraceParent: events.TraceParentFromHeaders(d.Headers)}, d.RoutingKey)`, iş bitince `span.End()`. `TraceParentFromHeaders` `MessagePublisher`'ın yazdığı `traceparent` başlığını (ikili kip CloudEvent'te `cloudEvents_traceparent`'ı) okur.
 
-Tüketicinin, temizliğin ve hazırlığın log satırları: `Logger` (`*slog.Logger`) verilirse slog kaydı (ileti olayın adı, ör. `events_handled`; uyarılar `warn`; tüketici span'inin `trace_id` ve `span_id`'si üye), verilmezse `Logf` ile JSON metin (`{"event":"events_handled",...}`), ikisi de yoksa hiçbir şey. `slog.SetDefault(obs.NewLogHandler(...))` olan serviste `Logger: slog.Default()` verin: `Logf: log.Printf` satırı JSON log'un `msg`'ine metin olarak girer.
+Tüketicinin, temizliğin ve hazırlığın log satırları: `Logger` (`*slog.Logger`) verilirse slog kaydı (ileti olayın adı, ör. `events_handled`; uyarılar `warn`; tüketici span'inin `trace_id` ve `span_id`'si üye), verilmezse `Logf` ile JSON metin (`{"event":"events_handled",...}`), ikisi de yoksa hiçbir şey. Hata metinleri maskelenir (PostgreSQL iletisi SQLSTATE'e, e-posta ve IPv4 adresi `[e-mail]`/`[ip]`'e, parola `[redacted]`'a).
+
+- `slog.SetDefault(obs.NewLogHandler(...))` olan serviste `Logger: slog.Default()` verin: `Logf: log.Printf` satırı JSON log'un `msg`'ine metin olarak girer.
+- **zerolog kullanan servis (SkyMail, SkyNotify)** de `Logger` verir: `slog.New(obs.NewLogHandler(os.Stdout, obs.LogOptions{Service: "skymail-backend"}))` (zerologobs'un satırlarıyla aynı alanlar). `Logf: log.Printf` ya da zerolog'a köprü metin satırı üretir.
+- **Satır biçimi değişir:** `Logger` yolunda olayın adı `"msg":"events_handled"`, `Logf` yolunda (eskisi gibi) `"event":"events_handled"`. Bu satırları arayan ops betikleri, uyarılar ve Loki sorguları geçişte iki biçimi de aramalı (`msg` ya da `event`).
 
 Gözlemlenebilirlik (`obs`; sözleşme: iç gözlemlenebilirlik tasarımı §2). Servis başlarken:
 
@@ -119,10 +123,8 @@ if err != nil {
 defer shutdown(context.Background()) // kapanışta kalan span'leri gönderir
 slog.SetDefault(slog.New(obs.NewLogHandler(os.Stdout, obs.LogOptions{Service: "skymail-backend"})))
 
-httpObs := obs.NewHTTP(obs.HTTPOptions{}) // Skip: nil = /healthz, /readyz, /livez, /metrics, /v1/metrics
+httpObs := obs.NewHTTP(obs.HTTPOptions{}) // Skip: nil = /health, /ready, /healthz, /readyz, /livez, /metrics, /v1/health, /v1/ready, /v1/metrics
 app.Use(httpObs.Middleware())             // ilk ara katman, recover'dan önce
-api := app.Group("/v1")
-api.Use(auth.Authenticate)                // kimlik denetimi grupta: reddi route="/v1" olarak görünür
 keycloak := &http.Client{Transport: obs.Transport(nil)}
 // /v1/metrics: httpObs.Prometheus() + obs.RuntimePrometheus() + ...
 ```
@@ -130,9 +132,9 @@ keycloak := &http.Client{Transport: obs.Transport(nil)}
 - Ortam: `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=production`, `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` (OTLP/HTTP), `OTEL_TRACES_SAMPLER=parentbased_always_on` (varsayılan). Uç yoksa ya da `OTEL_TRACES_EXPORTER=none` ise hiçbir span süreçten çıkmaz; log'daki kimlikler ve giden `traceparent` yine çalışır, davranış değişmez.
 - İşleyicide bağlam `c.Context()` (ya da `c`): `slog.InfoContext(c.Context(), ...)` satırına `request_id`, `trace_id`, `span_id` kendiliğinden girer; giden istek `http.NewRequestWithContext(c.Context(), ...)`.
 - Ara katman işleyicinin döndürdüğü hatayı uygulamanın hata işleyicisine kendisi verir (ölçülen durum kodu istemcinin aldığıdır) ve `nil` döner.
-- `route`: eşleşen rotanın şablonu. Hiçbir rotaya varmadan yanıtlayan `Use` ara katmanının (grupta 401/403, `app.Use("/t/o", h.Open)` 200) isteği o `Use`'un önekiyle (`/v1`, `/t/o`) etiketlenir; o önekten geçip rota bulamayan 404 da. **Kökteki `app.Use(fn)` ara katmanının yanıtladığı istek (genel kimlik reddi, CORS ön uçuşu) `unmatched` görünür**: kimlik denetimini koruduğu gruba (`api.Use(...)`) takın, uygulamaya değil.
+- `route`: eşleşen rotanın şablonu. Rotadan önce yanıtlayan ara katmanın isteği (kökte ya da grupta `Use` ile takılı kimlik reddi 401/403) o isteği karşılayacak rotanın şablonunu alır (`/v1/users/:id`; Fiber'in `c.Endpoint()`'i, zincir koşmadan okunur). Karşılayacak rota yoksa en derin `Use`'un öneki (`app.Use("/t/o", h.Open)` 200 → `/t/o`; `/v1` grubunun reddettiği rotasız istek → `/v1`), o da kökse `unmatched` (kökteki ara katmanın yanıtladığı, rotası olmayan CORS ön uçuşu; 404).
 - `Skip` yolları büyük/küçük harf ve sondaki `/` gözetmeden eşleşir (`/Healthz/` = `/healthz`), Fiber'in varsayılan yönlendirmesi gibi.
-- `Transport` giden isteğe `tracestate` koymaz (isteğinkini de siler): izin `tracestate`'i dışarıdaki bir çağırandan gelmiş olabilir, istek üçüncü tarafa (Graph) gidebilir; servislerimizin hiçbiri kendi `tracestate`'ini yazmaz.
+- `tracestate` taşınmaz: ara katman gelen `tracestate`'i okumaz, `Transport` giden isteğe koymaz (isteğinkini de siler). Dışarıdaki bir çağıranın değeri üçüncü tarafa (Graph) gitmesin; servislerimizin hiçbiri kendi `tracestate`'ini yazmaz.
 - Erişim satırı `HTTPOptions.Logger`'a, o yoksa `slog.Default()`'a yazılır. **zerolog kullanan serviste (SkyMail, SkyNotify) `HTTPOptions.Logger` verilmez ve `slog.SetDefault(...)` yapılmazsa erişim satırı Go'nun varsayılan düz metniyle çıkar** (`2026/12/07 10:00:00 INFO http request method=GET ...`), JSON değil: ya `slog.SetDefault(slog.New(obs.NewLogHandler(os.Stdout, ...)))` ya da `HTTPOptions{Logger: slog.New(obs.NewLogHandler(os.Stdout, ...))}`. İkisi de zerologobs'un satırlarıyla aynı alanları yazar.
 - zerolog: ayrı modül `github.com/skylab-kulubu/skykit-go/obs/zerologobs` (slog servislerine zerolog bağımlılığı gelmesin diye; etiketi `obs/zerologobs/vX.Y.Z`):
 

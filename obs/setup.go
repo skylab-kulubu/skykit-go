@@ -47,9 +47,11 @@ func (c Config) serviceName() string {
 // them. The sampler is the SDK's, from OTEL_TRACES_SAMPLER (the default,
 // and the contract's, parentbased_always_on).
 //
-// Spans are exported over OTLP/HTTP only when the environment asks for it:
-// OTEL_TRACES_EXPORTER=otlp, or OTEL_TRACES_EXPORTER unset and
-// OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT set. The
+// Spans are exported over OTLP/HTTP only when the environment names an
+// endpoint, OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+// (one of only spaces is none), and OTEL_TRACES_EXPORTER is unset or otlp:
+// otlp without an endpoint exports nothing rather than to the exporter's
+// default, localhost:4318. The
 // exporter reads its other OTEL_EXPORTER_OTLP_* variables itself (headers,
 // timeout, CA and client certificate for mTLS). Otherwise there is no
 // exporter and nothing ever connects anywhere: spans are still made, so
@@ -110,9 +112,13 @@ func newProvider(ctx context.Context, cfg Config) (*sdktrace.TracerProvider, boo
 // exporting reports whether the environment asks for the OTLP exporter.
 func exporting() (bool, error) {
 	exporters := strings.TrimSpace(os.Getenv("OTEL_TRACES_EXPORTER"))
+	// The OTLP exporter's own default is localhost:4318: without an
+	// endpoint, otlp asked for or not, nothing is exported.
+	endpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")) != "" ||
+		strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")) != ""
 	export := false
 	if exporters == "" {
-		export = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != ""
+		export = endpoint
 	} else {
 		for name := range strings.SplitSeq(exporters, ",") {
 			switch strings.TrimSpace(name) {
@@ -125,7 +131,7 @@ func exporting() (bool, error) {
 			}
 		}
 	}
-	if !export {
+	if !export || !endpoint {
 		return false, nil
 	}
 	for _, name := range []string{"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_EXPORTER_OTLP_PROTOCOL"} {

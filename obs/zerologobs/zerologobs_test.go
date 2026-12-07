@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -98,5 +99,28 @@ func TestHookContextIDs(t *testing.T) {
 	}
 	if strings.Count(strings.Split(buf.String(), "\n")[0], `"request_id"`) != 1 {
 		t.Fatalf("request_id twice: %s", buf.String())
+	}
+}
+
+// A line without a level (Log) is info; Configure is safe to call again,
+// from goroutines too, and changes nothing the second time.
+func TestLogWithoutALevelAndConfigureOnce(t *testing.T) {
+	var buf bytes.Buffer
+	logger := New(&buf, "s")
+	logger.Log().Msg("plain")
+	if got := decode(t, &buf); got[0]["level"] != "info" || strings.Count(buf.String(), `"level"`) != 1 {
+		t.Fatalf("line = %s", buf.String())
+	}
+
+	previous := zerolog.MessageFieldName
+	zerolog.MessageFieldName = "message"
+	defer func() { zerolog.MessageFieldName = previous }()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(Configure)
+	}
+	wg.Wait()
+	if zerolog.MessageFieldName != "message" {
+		t.Fatal("Configure set the globals again")
 	}
 }

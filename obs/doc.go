@@ -20,9 +20,10 @@
 // leaves the process and nothing connects anywhere; the ids still reach the
 // log lines and traceparent the next service.
 //
-// A request a middleware mounted with app.Use at the root answers itself (a
-// global auth gate's 401, a CORS preflight) is UnmatchedRoute: mount an auth
-// gate on the group it guards, whose prefix then labels what it refuses.
+// A request a middleware answers before its route (an auth gate's 401, on
+// the app or on a group) is labelled with the route that would have served
+// it (Fiber's Endpoint); one no route would serve with the deepest Use's
+// prefix, or UnmatchedRoute when that is the root.
 //
 // The access line goes to HTTPOptions.Logger, else slog.Default(): a
 // service that logs with zerolog and sets neither gets Go's default text

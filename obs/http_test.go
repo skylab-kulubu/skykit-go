@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -285,20 +286,24 @@ func TestMethodLabel(t *testing.T) {
 	}
 }
 
-// A middleware mounted with Use that answers before any route (an auth
-// gate's 401, a tracking pixel's 200) is labelled by its prefix; only a
-// middleware at the root, or a request that reached no route, is
-// UnmatchedRoute.
+// A middleware that answers before the route it guards (an auth gate's
+// 401, on the app or on a group) is labelled with that route's template,
+// the one Fiber would have run (Endpoint); a request no route would serve is
+// labelled by the deepest Use it reached (a handler on app.Use("/t/o", ...),
+// a group's gate), or UnmatchedRoute when that is the root.
 func TestMiddlewareUseRoutes(t *testing.T) {
 	recorder := recordSpans(t)
 	var logs bytes.Buffer
 	h := NewHTTP(HTTPOptions{Logger: slog.New(NewLogHandler(&logs, LogOptions{Service: "test"}))})
 	app := fiber.New()
 	app.Use(h.Middleware())
-	// A root middleware that answers a preflight itself.
+	// Root middleware: a preflight answered itself, a gate on /v2.
 	app.Use(func(c fiber.Ctx) error {
 		if c.Method() == fiber.MethodOptions {
 			return c.SendStatus(fiber.StatusNoContent)
+		}
+		if strings.HasPrefix(c.Path(), "/v2/") && c.Get(fiber.HeaderAuthorization) == "" {
+			return c.SendStatus(fiber.StatusUnauthorized)
 		}
 		return c.Next()
 	})
@@ -311,6 +316,7 @@ func TestMiddlewareUseRoutes(t *testing.T) {
 		return c.Next()
 	})
 	api.Get("/users/:id", func(c fiber.Ctx) error { return c.SendString("user") })
+	app.Get("/v2/groups/:id", func(c fiber.Ctx) error { return c.SendString("group") })
 
 	for _, tc := range []struct {
 		method, target string
@@ -318,9 +324,12 @@ func TestMiddlewareUseRoutes(t *testing.T) {
 		route          string
 		status         float64
 	}{
-		{"GET", "/v1/users/42", false, "/v1", 401},
+		{"GET", "/v1/users/42", false, "/v1/users/:id", 401},
+		{"GET", "/v2/groups/7", false, "/v2/groups/:id", 401},
 		{"GET", "/t/o/abc123", false, "/t/o", 200},
 		{"GET", "/v1/users/42", true, "/v1/users/:id", 200},
+		{"GET", "/v1/nothing", false, "/v1", 401},
+		{"GET", "/v2/nothing", false, UnmatchedRoute, 401},
 		{"OPTIONS", "/v1/users/42", false, UnmatchedRoute, 204},
 		{"GET", "/nowhere", false, UnmatchedRoute, 404},
 	} {
@@ -337,11 +346,12 @@ func TestMiddlewareUseRoutes(t *testing.T) {
 	}
 
 	spans := recorder.Ended()
-	if len(spans) != 5 {
+	if len(spans) != 8 {
 		t.Fatalf("%d spans", len(spans))
 	}
 	for i, want := range []struct{ name, route string }{
-		{"GET /v1", "/v1"}, {"GET /t/o", "/t/o"}, {"GET /v1/users/:id", "/v1/users/:id"}, {"OPTIONS", ""}, {"GET", ""},
+		{"GET /v1/users/:id", "/v1/users/:id"}, {"GET /v2/groups/:id", "/v2/groups/:id"}, {"GET /t/o", "/t/o"},
+		{"GET /v1/users/:id", "/v1/users/:id"}, {"GET /v1", "/v1"}, {"GET", ""}, {"OPTIONS", ""}, {"GET", ""},
 	} {
 		route := ""
 		for _, kv := range spans[i].Attributes() {
@@ -354,7 +364,8 @@ func TestMiddlewareUseRoutes(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`http_server_request_duration_seconds_count{method="GET",route="/v1",status_code="401"} 1`,
+		`http_server_request_duration_seconds_count{method="GET",route="/v1/users/:id",status_code="401"} 1`,
+		`http_server_request_duration_seconds_count{method="GET",route="/v2/groups/:id",status_code="401"} 1`,
 		`http_server_request_duration_seconds_count{method="GET",route="/t/o",status_code="200"} 1`,
 	} {
 		if !strings.Contains(h.Prometheus(), want) {
@@ -379,5 +390,81 @@ func TestMiddlewareSkipIgnoresCaseAndTrailingSlash(t *testing.T) {
 	}
 	if strings.Contains(h.Prometheus(), "_count{") {
 		t.Fatalf("skipped paths were measured:\n%s", h.Prometheus())
+	}
+}
+
+// The health checks' paths are skipped by default, under /v1 too, whatever
+// their query (?gate=skip).
+func TestMiddlewareDefaultSkip(t *testing.T) {
+	app, h, logs := testApp(t, HTTPOptions{})
+	for _, path := range []string{"/health", "/ready", "/v1/health", "/v1/ready", "/healthz", "/readyz", "/livez", "/metrics", "/v1/metrics"} {
+		app.Get(path, func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
+	}
+	for _, target := range []string{"/health", "/ready?gate=skip", "/v1/health", "/v1/ready?gate=skip", "/readyz", "/v1/metrics"} {
+		if resp, _ := do(t, app, "GET", target, nil); resp.StatusCode != fiber.StatusNoContent {
+			t.Fatalf("%s: status %d", target, resp.StatusCode)
+		}
+	}
+	if got := lines(t, logs); len(got) != 0 {
+		t.Fatalf("health checks were logged: %v", got)
+	}
+	if strings.Contains(h.Prometheus(), "_count{") {
+		t.Fatalf("health checks were measured:\n%s", h.Prometheus())
+	}
+}
+
+// A caller's tracestate is not read (Transport sends none on either), and
+// what the middleware keeps of a request outlives it unchanged: the next
+// request on the same keep-alive connection, which Fiber reads into the
+// same buffers, does not reach the first one's span.
+func TestMiddlewareKeepsNothingOfTheRequestsBuffers(t *testing.T) {
+	recorder := recordSpans(t)
+	h := NewHTTP(HTTPOptions{Logger: slog.New(slog.DiscardHandler)})
+	app := fiber.New()
+	app.Use(h.Middleware())
+	app.Get("/a", func(c fiber.Ctx) error { return c.SendString("a") })
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
+	t.Cleanup(func() { _ = app.Shutdown() })
+
+	client := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 1}}
+	send := func(headers map[string]string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, "http://"+listener.Addr().String()+"/a", nil)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+	send(map[string]string{
+		"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+		"tracestate":  "vendor=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	})
+	first := recorder.Ended()
+	if len(first) != 1 {
+		t.Fatalf("%d spans", len(first))
+	}
+	span := first[0]
+	if span.Parent().TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" || span.Parent().SpanID().String() != "00f067aa0ba902b7" {
+		t.Fatalf("parent %v", span.Parent())
+	}
+	if span.Parent().TraceState().Len() != 0 || span.SpanContext().TraceState().Len() != 0 {
+		t.Fatalf("the caller's tracestate was read: %q", span.SpanContext().TraceState().String())
+	}
+	send(map[string]string{
+		"traceparent":   "00-11111111111111111111111111111111-2222222222222222-01",
+		"tracestate":    "vendor=Bearer-secret-token-secret-token-secret-tok",
+		"Authorization": "Bearer secret-token",
+	})
+	if span.Parent().TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" || strings.Contains(span.SpanContext().TraceState().String(), "secret") {
+		t.Fatalf("the first span changed with the next request: parent %v, tracestate %q", span.Parent(), span.SpanContext().TraceState().String())
 	}
 }

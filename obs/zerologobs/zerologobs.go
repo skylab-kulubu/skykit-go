@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -36,19 +37,26 @@ import (
 // timeFormat is RFC 3339 with milliseconds; TimestampFunc gives UTC.
 const timeFormat = "2006-01-02T15:04:05.000Z07:00"
 
+// configured makes Configure set the globals once.
+var configured sync.Once
+
 // Configure sets zerolog's package-wide settings to the contract: the
 // message as msg, time as time in RFC 3339 UTC with milliseconds (every
 // time field takes the format), level as level, trace as debug and fatal
 // and panic as error (the contract has four levels). They are zerolog's
-// globals: every zerolog logger of the process writes so after it. New
-// calls it.
+// globals, which zerolog reads without a lock: every zerolog logger of the
+// process writes so after it. It sets them once, however often it is
+// called (New calls it), so call it, or New, at start in main, before any
+// goroutine logs.
 func Configure() {
-	zerolog.MessageFieldName = "msg"
-	zerolog.TimestampFieldName = "time"
-	zerolog.LevelFieldName = "level"
-	zerolog.TimeFieldFormat = timeFormat
-	zerolog.TimestampFunc = func() time.Time { return time.Now().UTC() }
-	zerolog.LevelFieldMarshalFunc = levelName
+	configured.Do(func() {
+		zerolog.MessageFieldName = "msg"
+		zerolog.TimestampFieldName = "time"
+		zerolog.LevelFieldName = "level"
+		zerolog.TimeFieldFormat = timeFormat
+		zerolog.TimestampFunc = func() time.Time { return time.Now().UTC() }
+		zerolog.LevelFieldMarshalFunc = levelName
+	})
 }
 
 // levelName is a zerolog level as the contract names it, whatever zerolog's
@@ -86,10 +94,16 @@ func New(w io.Writer, service string) zerolog.Logger {
 // (Event.Ctx, or the logger's With().Ctx) when it has them: obs.IDsFrom, so
 // a fiber.Ctx passed as the context works too. An event that writes one of
 // them itself would have it twice; leave them to the hook.
+//
+// A line without a level (logger.Log(), zerolog's NoLevel, which writes no
+// level member) gets level info: the contract has every line carry one.
 type Hook struct{}
 
-// Run adds the ids.
-func (Hook) Run(e *zerolog.Event, _ zerolog.Level, _ string) {
+// Run adds the ids, and level info to a line without a level.
+func (Hook) Run(e *zerolog.Event, level zerolog.Level, _ string) {
+	if level == zerolog.NoLevel {
+		e.Str(zerolog.LevelFieldName, "info")
+	}
 	ids := obs.IDsFrom(e.GetCtx())
 	if ids.RequestID != "" {
 		e.Str(obs.RequestIDKey, ids.RequestID)

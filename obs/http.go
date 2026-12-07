@@ -25,8 +25,13 @@ const UnmatchedRoute = "unmatched"
 
 // DefaultSkip are the paths the middleware neither logs, traces nor
 // measures (the contract's §2.1): the health checks and the metrics route,
-// asked every few seconds by machines.
-var DefaultSkip = []string{"/healthz", "/readyz", "/livez", "/metrics", "/v1/metrics"}
+// asked every few seconds by machines (core's container check is
+// /v1/ready?gate=skip, SkyNotify's /ready?gate=skip; the query is not part
+// of the path).
+var DefaultSkip = []string{
+	"/health", "/ready", "/healthz", "/readyz", "/livez", "/metrics",
+	"/v1/health", "/v1/ready", "/v1/metrics",
+}
 
 // HTTPOptions are NewHTTP's settings.
 type HTTPOptions struct {
@@ -91,13 +96,13 @@ func skipKey(path string) string {
 //     http_server_request_duration_seconds{method,route,status_code},
 //     http_server_active_requests.
 //
-// The route is the template the request matched. A request a middleware
-// mounted with Use answered before any route did (an auth gate's 401 on a
-// group, a handler on app.Use("/t/o", ...)) is labelled by that Use's
-// prefix (/v1, /t/o), as is a 404 that went through it. A middleware on
-// the root, app.Use(fn), has no prefix to name: what it answers is
-// UnmatchedRoute, like a request that reached no route at all; mount an
-// auth gate on the group it guards rather than on the app. An error a handler returns goes to the app's error handler
+// The route is the template the request matched, or that would have
+// served it when a middleware answered first (an auth gate's 401, mounted on
+// the app or on a group: Fiber's Endpoint, read before the chain runs). A
+// request no route would serve is labelled by the prefix of the deepest Use
+// it reached (a handler on app.Use("/t/o", ...), a group's gate: /t/o, /v1),
+// UnmatchedRoute when that is the root (a 404, a preflight the root answers
+// for a path without an OPTIONS route). An error a handler returns goes to the app's error handler
 // here, so the status logged and measured is the one the caller gets;
 // Middleware itself then returns nil.
 func (h *HTTP) Middleware() fiber.Handler {
@@ -122,6 +127,9 @@ func (h *HTTP) Middleware() fiber.Handler {
 		defer h.active.Add(-1)
 
 		method := methodLabel(c.Method())
+		// The route that will serve the request, read before any middleware
+		// after this one can answer for it.
+		endpoint := c.Endpoint()
 		ctx = traceContext.Extract(ctx, headerCarrier{c})
 		ctx, span := otel.Tracer(tracerName).Start(ctx, method,
 			trace.WithSpanKind(trace.SpanKindServer),
@@ -141,7 +149,7 @@ func (h *HTTP) Middleware() fiber.Handler {
 
 		elapsed := time.Since(start)
 		status := c.Response().StatusCode()
-		route := routeLabel(c)
+		route := routeLabel(c, endpoint)
 		if route != UnmatchedRoute {
 			span.SetName(method + " " + route)
 			span.SetAttributes(attribute.String("http.route", route))
@@ -177,12 +185,17 @@ func (h *HTTP) Middleware() fiber.Handler {
 }
 
 // routeLabel is the request's route: the template of the route it matched;
-// else the prefix of the deepest Use middleware it reached, when that is
-// not the root; else UnmatchedRoute. Both are registered paths, never the
-// request's own, so the labels are as many as the app's routes.
-func routeLabel(c fiber.Ctx) string {
+// else of the route that would have served it (endpoint, Fiber's look-ahead
+// taken before the chain ran: a middleware answered first); else the prefix
+// of the deepest Use middleware it reached, when that is not the root; else
+// UnmatchedRoute. All are registered paths, never the request's own, so the
+// labels are as many as the app's routes.
+func routeLabel(c fiber.Ctx, endpoint *fiber.Route) string {
 	if c.Matched() {
 		return c.Route().Path
+	}
+	if endpoint != nil {
+		return endpoint.Path
 	}
 	// Without a match the route Fiber reached last is a Use (IsMiddleware
 	// is false when it reached none; Route would then be the path).
@@ -212,9 +225,17 @@ func methodLabel(method string) string {
 	return "_OTHER"
 }
 
-// headerCarrier reads a Fiber request's headers for the propagator.
+// headerCarrier reads a Fiber request's traceparent for the propagator, as
+// a copy: Fiber's header strings point into buffers the connection's next
+// request reuses, and the span outlives the request. A caller's tracestate
+// is not read (Transport sends none on either): the propagator sees none.
 type headerCarrier struct{ c fiber.Ctx }
 
-func (h headerCarrier) Get(key string) string { return h.c.Get(key) }
-func (h headerCarrier) Set(string, string)    {}
-func (h headerCarrier) Keys() []string        { return []string{"traceparent", "tracestate"} }
+func (h headerCarrier) Get(key string) string {
+	if !strings.EqualFold(key, "traceparent") {
+		return ""
+	}
+	return strings.Clone(h.c.Get("traceparent"))
+}
+func (h headerCarrier) Set(string, string) {}
+func (h headerCarrier) Keys() []string     { return []string{"traceparent"} }

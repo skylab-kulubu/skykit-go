@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/skylab-kulubu/skykit-go/internal/prom"
+	"github.com/skylab-kulubu/skykit-go/internal/safetext"
 )
 
 // Database is what readiness pings: the service's own PostgreSQL
@@ -62,7 +63,7 @@ type Options struct {
 	MaxAge      time.Duration
 	Now         func() time.Time
 	// Logger says when the database stops answering (warn, with the
-	// error) and when it is back (info), once each, as slog records with
+	// error, its PostgreSQL message, e-mail and IPv4 addresses masked) and when it is back (info), once each, as slog records with
 	// the context of the Check that saw it. It takes the place of Logf.
 	Logger *slog.Logger
 	// Logf says the same as text when Logger is nil. Nil logs nothing.
@@ -180,9 +181,9 @@ func (r *Readiness) Check(ctx context.Context) error {
 	defer r.mu.Unlock()
 	switch {
 	case err != nil && !r.failing && r.logger != nil:
-		r.logger.LogAttrs(ctx, slog.LevelWarn, "readiness: not ready, the database does not answer", slog.String("error", err.Error()))
+		r.logger.LogAttrs(ctx, slog.LevelWarn, "readiness: not ready, the database does not answer", slog.String("error", safetext.Error(err)))
 	case err != nil && !r.failing:
-		r.logf("readiness: not ready, the database does not answer: %v", err)
+		r.logf("readiness: not ready, the database does not answer: %s", safetext.Error(err))
 	case err == nil && r.failing && r.logger != nil:
 		r.logger.LogAttrs(ctx, slog.LevelInfo, "readiness: ready again, the database answers")
 	case err == nil && r.failing:

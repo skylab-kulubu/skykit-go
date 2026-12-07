@@ -256,7 +256,7 @@ func (c *Consumer) Run(ctx context.Context) <-chan struct{} {
 			}
 			if err != nil {
 				c.metrics.connectFailed()
-				c.log.line(ctx, slog.LevelWarn, "events_connect_failed", slog.String("broker", c.broker.addr()), slog.String("error", c.redact(err)))
+				c.log.line(ctx, slog.LevelWarn, "events_connect_failed", slog.String("broker", c.broker.addr()), slog.String("error", c.errorText(err)))
 				sleep(ctx, wait.next())
 				continue
 			}
@@ -269,7 +269,7 @@ func (c *Consumer) Run(ctx context.Context) <-chan struct{} {
 			if ctx.Err() != nil {
 				return
 			}
-			c.log.line(ctx, slog.LevelWarn, "events_connection_lost", slog.String("error", c.redact(lost)))
+			c.log.line(ctx, slog.LevelWarn, "events_connection_lost", slog.String("error", c.errorText(lost)))
 			sleep(ctx, wait.next())
 		}
 	}()
@@ -341,7 +341,7 @@ func (c *Consumer) consume(ctx context.Context, conn *amqp.Connection, s *subscr
 		if started {
 			wait.reset()
 		}
-		c.log.line(ctx, slog.LevelWarn, "events_channel_closed", slog.String("queue", s.Queue), slog.String("error", c.redact(err)))
+		c.log.line(ctx, slog.LevelWarn, "events_channel_closed", slog.String("queue", s.Queue), slog.String("error", c.errorText(err)))
 		sleep(ctx, wait.next())
 	}
 }
