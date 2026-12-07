@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -75,7 +76,15 @@ type Options struct {
 	Publishing *PublishConnection
 	// MinBackoff and MaxBackoff replace the reconnection bounds.
 	MinBackoff, MaxBackoff time.Duration
-	// Logf writes the log lines; nil logs nothing.
+	// Logger writes the log lines as slog records, with the context of
+	// the work (the consumer span's, for a delivery's lines): the event's
+	// name (events_handled) is the message, warn lines are warn, and the
+	// trace_id and span_id of the span are members. It takes the place of
+	// Logf.
+	Logger *slog.Logger
+	// Logf writes the log lines as JSON text ({"event":"events_handled",
+	// ...}) when Logger is nil; nil logs nothing. For a service that has
+	// no slog logger.
 	Logf func(format string, args ...any)
 }
 
@@ -94,7 +103,7 @@ type Consumer struct {
 	retry      retryPublisher
 	minBackoff time.Duration
 	maxBackoff time.Duration
-	logf       func(string, ...any)
+	log        lineLogger
 	// dial opens the connection; tests point it elsewhere.
 	dial func(Broker) (*amqp.Connection, error)
 
@@ -120,7 +129,7 @@ func NewConsumer(broker Broker, store Store, options Options) (*Consumer, error)
 		prefetch: options.Prefetch, concurrency: options.Concurrency,
 		retryDelays: options.RetryDelays, retryWaits: options.RetryWaits,
 		minBackoff: options.MinBackoff, maxBackoff: options.MaxBackoff,
-		logf: options.Logf,
+		log:  lineLogger{logger: options.Logger, logf: options.Logf},
 		dial: dial,
 	}
 	if c.prefetch <= 0 {
@@ -150,9 +159,6 @@ func NewConsumer(broker Broker, store Store, options Options) (*Consumer, error)
 	}
 	if c.maxBackoff < c.minBackoff {
 		c.maxBackoff = max(maxBackoff, c.minBackoff)
-	}
-	if c.logf == nil {
-		c.logf = func(string, ...any) {}
 	}
 	return c, nil
 }
@@ -250,20 +256,20 @@ func (c *Consumer) Run(ctx context.Context) <-chan struct{} {
 			}
 			if err != nil {
 				c.metrics.connectFailed()
-				c.logf(`{"event":"events_connect_failed","level":"warn","broker":%q,"error":%q}`, c.broker.addr(), c.redact(err))
+				c.log.line(ctx, slog.LevelWarn, "events_connect_failed", slog.String("broker", c.broker.addr()), slog.String("error", c.errorText(err)))
 				sleep(ctx, wait.next())
 				continue
 			}
 			wait.reset()
 			c.metrics.setConnected(true)
-			c.logf(`{"event":"events_connected","broker":%q,"vhost":%q,"queues":%d}`, c.broker.addr(), c.broker.Vhost, len(subs))
+			c.log.line(ctx, slog.LevelInfo, "events_connected", slog.String("broker", c.broker.addr()), slog.String("vhost", c.broker.Vhost), slog.Int("queues", len(subs)))
 			lost := c.serve(ctx, conn, subs)
 			c.metrics.setConnected(false)
 			_ = conn.Close()
 			if ctx.Err() != nil {
 				return
 			}
-			c.logf(`{"event":"events_connection_lost","level":"warn","error":%q}`, c.redact(lost))
+			c.log.line(ctx, slog.LevelWarn, "events_connection_lost", slog.String("error", c.errorText(lost)))
 			sleep(ctx, wait.next())
 		}
 	}()
@@ -335,7 +341,7 @@ func (c *Consumer) consume(ctx context.Context, conn *amqp.Connection, s *subscr
 		if started {
 			wait.reset()
 		}
-		c.logf(`{"event":"events_channel_closed","level":"warn","queue":%q,"error":%q}`, s.Queue, c.redact(err))
+		c.log.line(ctx, slog.LevelWarn, "events_channel_closed", slog.String("queue", s.Queue), slog.String("error", c.errorText(err)))
 		sleep(ctx, wait.next())
 	}
 }
@@ -361,7 +367,7 @@ func (c *Consumer) consumeChannel(ctx context.Context, conn *amqp.Connection, s 
 		return false, err
 	}
 	c.metrics.setConsuming(s.Queue, true)
-	c.logf(`{"event":"events_consuming","queue":%q,"prefetch":%d}`, s.Queue, c.prefetch)
+	c.log.line(ctx, slog.LevelInfo, "events_consuming", slog.String("queue", s.Queue), slog.Int("prefetch", c.prefetch))
 
 	// The handlers stop with the channel: a delivery of a closed channel
 	// can no longer be acked, and the broker delivers it again.

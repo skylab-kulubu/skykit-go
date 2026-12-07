@@ -1,12 +1,13 @@
 # Weekly, one grouped pull request per ecosystem (ADR-0064, karar 4: the
-# update bot is Dependabot). gomod covers the module and the checks' tools
-# (tools/go.mod); github-actions the workflows' actions.
+# update bot is Dependabot). gomod covers the module, obs/zerologobs and the
+# checks' tools (tools/go.mod); github-actions the workflows' actions.
 version: 2
 updates:
   - package-ecosystem: "gomod"
     directories:
       - "/"
       - "/tools"
+      - "/obs/zerologobs"
     schedule:
       interval: "weekly"
     groups:

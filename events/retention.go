@@ -5,6 +5,7 @@ package events
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync/atomic"
 	"time"
 )
@@ -24,18 +25,23 @@ type Retention struct {
 	store    Store
 	interval time.Duration
 	now      func() time.Time
-	logf     func(string, ...any)
+	log      lineLogger
 
 	deleted  atomic.Int64
 	failures atomic.Int64
 }
 
-// NewRetention builds the cleanup; logf may be nil.
+// NewRetention builds the cleanup; logf (JSON text lines) may be nil.
+// SetLogger gives it a slog logger instead.
 func NewRetention(store Store, logf func(string, ...any)) *Retention {
-	if logf == nil {
-		logf = func(string, ...any) {}
-	}
-	return &Retention{store: store, interval: RetentionInterval, now: time.Now, logf: logf}
+	return &Retention{store: store, interval: RetentionInterval, now: time.Now, log: lineLogger{logf: logf}}
+}
+
+// SetLogger has the cleanup write its lines to logger as slog records (as
+// Options.Logger does for the consumer) rather than to logf. Call it before
+// Run.
+func (r *Retention) SetLogger(logger *slog.Logger) {
+	r.log.logger = logger
 }
 
 // Run cleans up at once and then every interval until ctx ends; the channel
@@ -64,7 +70,7 @@ func (r *Retention) Once(ctx context.Context) {
 	r.deleted.Add(n)
 	if err != nil && ctx.Err() == nil {
 		r.failures.Add(1)
-		r.logf(`{"event":"events_record_cleanup_failed","level":"warn","deleted":%d,"error":%q}`, n, err.Error())
+		r.log.line(ctx, slog.LevelWarn, "events_record_cleanup_failed", slog.Int64("deleted", n), slog.String("error", err.Error()))
 	}
 }
 

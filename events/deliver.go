@@ -6,13 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
+	"log/slog"
 	"runtime"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/skylab-kulubu/skykit-go/internal/safetext"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Outcomes of a delivery, the label of skylab_events_consumed_total.
@@ -69,23 +71,28 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 	if d.Redelivered {
 		c.metrics.redelivered(s.Queue)
 	}
+	routingKey := routingKeyOf(d, c.retryExchange)
 	event, err := s.Decode(Message{
 		Body: d.Body, ContentType: d.ContentType, MessageID: d.MessageId,
-		Type: d.Type, AppID: d.AppId, Headers: d.Headers, RoutingKey: routingKeyOf(d, c.retryExchange),
+		Type: d.Type, AppID: d.AppId, Headers: d.Headers, RoutingKey: routingKey,
 	})
 	if err != nil {
-		c.logf(`{"event":"events_dead_lettered","level":"warn","queue":%q,"reason":%q,"error":%q}`, s.Queue, ReasonInvalidEnvelope, c.errorText(err))
+		c.log.line(ctx, slog.LevelWarn, "events_dead_lettered", slog.String("queue", s.Queue), slog.String("reason", ReasonInvalidEnvelope), slog.String("error", c.errorText(err)))
 		if err := d.Reject(false); err != nil {
-			c.ackFailed(s, err)
+			c.ackFailed(ctx, s, err)
 			return
 		}
 		c.metrics.deadLettered(s.Queue, ReasonInvalidEnvelope)
 		return
 	}
 	event.Queue, event.Redelivered = s.Queue, d.Redelivered
+	// The handler runs in the consumer span, a child of the publisher's
+	// traceparent: what it calls and publishes continues the trace.
+	ctx, span := StartProcess(ctx, event, routingKey)
+	defer span.End()
 	if event.Legacy {
 		c.metrics.legacy(s.Queue)
-		c.logf(`{"event":"events_legacy_envelope","queue":%q,"type":%q,"id":%q}`, s.Queue, event.Type, event.ID)
+		c.log.line(ctx, slog.LevelInfo, "events_legacy_envelope", eventAttrs(s, event)...)
 	}
 
 	for attempt := 0; ; attempt++ {
@@ -101,12 +108,12 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 			if err := d.Ack(false); err != nil {
 				// The work is committed; the broker delivers it again
 				// and the record makes that a duplicate.
-				c.ackFailed(s, err)
+				c.ackFailed(ctx, s, err)
 				return
 			}
 			c.metrics.consumed(s.Queue, outcome)
-			c.logf(`{"event":"events_handled","queue":%q,"type":%q,"id":%q,"outcome":%q%s}`,
-				s.Queue, event.Type, event.ID, outcome, traceField(event))
+			span.SetAttributes(attribute.String("skylab.events.outcome", outcome))
+			c.log.line(ctx, slog.LevelInfo, "events_handled", append(eventAttrs(s, event), slog.String("outcome", outcome))...)
 			return
 		}
 		if ctx.Err() != nil {
@@ -122,22 +129,30 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 		case attempt >= len(c.retryDelays):
 			var settled bool
 			if reason, settled = c.retryLater(ctx, s, d, event, err); settled {
+				if ctx.Err() == nil {
+					span.SetAttributes(attribute.String("skylab.events.outcome", OutcomeDelayed))
+					span.SetStatus(codes.Error, OutcomeDelayed)
+				}
 				return
 			}
 		}
 		if reason != "" {
-			c.logf(`{"event":"events_dead_lettered","level":"warn","queue":%q,"type":%q,"id":%q,"reason":%q,"attempts":%d,"delayed_retries":%d,"error":%q%s}`,
-				s.Queue, event.Type, event.ID, reason, attempt+1, retriesOf(d, c.retryExchange), c.errorText(err), traceField(event))
+			c.log.line(ctx, slog.LevelWarn, "events_dead_lettered", append(eventAttrs(s, event),
+				slog.String("reason", reason), slog.Int("attempts", attempt+1), slog.Int("delayed_retries", retriesOf(d, c.retryExchange)),
+				slog.String("error", c.errorText(err)))...)
 			if err := d.Nack(false, false); err != nil {
-				c.ackFailed(s, err)
+				c.ackFailed(ctx, s, err)
 				return
 			}
 			c.metrics.deadLettered(s.Queue, reason)
+			span.SetAttributes(attribute.String("skylab.events.outcome", OutcomeDeadLettered), attribute.String("skylab.events.dlq_reason", reason))
+			span.SetStatus(codes.Error, reason)
 			return
 		}
 		c.metrics.retried(s.Queue)
-		c.logf(`{"event":"events_retry","level":"warn","queue":%q,"type":%q,"id":%q,"attempt":%d,"error":%q%s}`,
-			s.Queue, event.Type, event.ID, attempt+1, c.errorText(err), traceField(event))
+		span.AddEvent("retry", trace.WithAttributes(attribute.Int("skylab.events.attempt", attempt+1)))
+		c.log.line(ctx, slog.LevelWarn, "events_retry", append(eventAttrs(s, event),
+			slog.Int("attempt", attempt+1), slog.String("error", c.errorText(err)))...)
 		if !sleep(ctx, c.retryDelays[attempt]) {
 			return
 		}
@@ -161,30 +176,27 @@ func (c *Consumer) retryLater(ctx context.Context, s *subscription, d amqp.Deliv
 		if ctx.Err() != nil {
 			return "", true
 		}
-		c.logf(`{"event":"events_retry_unavailable","level":"warn","queue":%q,"type":%q,"id":%q,"wait_queue":%q,"error":%q%s}`,
-			s.Queue, event.Type, event.ID, waitQueue, c.redact(err), traceField(event))
+		c.log.line(ctx, slog.LevelWarn, "events_retry_unavailable", append(eventAttrs(s, event),
+			slog.String("wait_queue", waitQueue), slog.String("error", c.errorText(err)))...)
 		return ReasonRetryUnavailable, false
 	}
 	if err := d.Ack(false); err != nil {
 		// The copy waits; the broker delivers d again and whichever
 		// comes second is a duplicate.
-		c.ackFailed(s, err)
+		c.ackFailed(ctx, s, err)
 		return "", true
 	}
 	c.metrics.delayed(s.Queue, WaitName(wait))
-	c.logf(`{"event":"events_retry_delayed","level":"warn","queue":%q,"type":%q,"id":%q,"delayed_retry":%d,"of":%d,"wait":%q,"error":%q%s}`,
-		s.Queue, event.Type, event.ID, retries+1, len(c.retryWaits), WaitName(wait), c.errorText(cause), traceField(event))
+	c.log.line(ctx, slog.LevelWarn, "events_retry_delayed", append(eventAttrs(s, event),
+		slog.Int("delayed_retry", retries+1), slog.Int("of", len(c.retryWaits)), slog.String("wait", WaitName(wait)),
+		slog.String("error", c.errorText(cause)))...)
 	return "", true
 }
 
-// traceField is a log line's trace_id member, empty when the event has no
-// traceparent. Only the trace id: the parent id names the publisher's span,
-// which the consumer's lines do not need.
-func traceField(event Event) string {
-	if id := event.TraceID(); id != "" {
-		return `,"trace_id":"` + id + `"`
-	}
-	return ""
+// eventAttrs are the members every line about an event has: its queue, type
+// and id. The trace's ids come from the consumer span (lineLogger.line).
+func eventAttrs(s *subscription, event Event) []slog.Attr {
+	return []slog.Attr{slog.String("queue", s.Queue), slog.String("type", event.Type), slog.String("id", event.ID)}
 }
 
 // attempt runs the handler once in the record's transaction; a panic rolls
@@ -224,14 +236,9 @@ func AfterCommit(ctx context.Context, fn func()) {
 	fn()
 }
 
-func (c *Consumer) ackFailed(s *subscription, err error) {
-	c.logf(`{"event":"events_settle_failed","level":"warn","queue":%q,"error":%q}`, s.Queue, c.redact(err))
+func (c *Consumer) ackFailed(ctx context.Context, s *subscription, err error) {
+	c.log.line(ctx, slog.LevelWarn, "events_settle_failed", slog.String("queue", s.Queue), slog.String("error", c.errorText(err)))
 }
-
-var (
-	emailLike = regexp.MustCompile(`[^\s@"'<>(),;:]+@[^\s@"'<>(),;:]+\.[A-Za-z]{2,}`)
-	ipv4Like  = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
-)
 
 // errorText is a handler's error as its log line carries it. Handlers wrap
 // their errors with ids, but what they wrap can quote personal data: a
@@ -256,22 +263,9 @@ func SafeErrorText(err error) string {
 }
 
 func maskErrorText(err error, text string) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		safe := "PostgreSQL error (SQLSTATE " + pgErr.Code + ")"
-		if pgErr.ConstraintName != "" {
-			safe = "PostgreSQL error (SQLSTATE " + pgErr.Code + ", constraint " + pgErr.ConstraintName + ")"
-		}
-		if inner := pgErr.Error(); strings.Contains(text, inner) {
-			text = strings.ReplaceAll(text, inner, safe)
-		} else {
-			text = safe
-		}
-	}
 	var p panicError
 	if errors.As(err, &p) {
-		text = p.logText()
+		return safetext.Addresses(p.logText())
 	}
-	text = emailLike.ReplaceAllString(text, "[e-mail]")
-	return ipv4Like.ReplaceAllString(text, "[ip]")
+	return safetext.Mask(err, text)
 }

@@ -56,18 +56,27 @@ func NewPublisher(conn *PublishConnection, exchange, appID string) *Publisher {
 // repeats by its id). Opening the connection or the channel, and a broker
 // that blocks the connection, are among the failures: they wait no longer
 // than ConfirmTimeout, and a blocked connection fails at once.
+//
+// A body without a traceparent member gets the span of ctx as one, when ctx
+// has a span (the CloudEvents Distributed Tracing extension); a body that
+// has one keeps it (an outbox row's, stored when the row was written).
 func (p *Publisher) Publish(ctx context.Context, m Publishing) error {
 	ctx, cancel := context.WithTimeout(ctx, ConfirmTimeout)
 	defer cancel()
-	return p.confirm.publish(ctx, p.exchange, m.RoutingKey, amqp.Publishing{
+	return p.confirm.publish(ctx, p.exchange, m.RoutingKey, p.message(ctx, m))
+}
+
+// message is m as it goes to the broker.
+func (p *Publisher) message(ctx context.Context, m Publishing) amqp.Publishing {
+	return amqp.Publishing{
 		ContentType:  CloudEventsContentType,
 		DeliveryMode: amqp.Persistent,
 		MessageId:    m.ID,
 		Type:         m.Type,
 		AppId:        p.appID,
 		Timestamp:    m.Time,
-		Body:         m.Body,
-	})
+		Body:         withTraceParent(m.Body, traceParentOf(ctx)),
+	}
 }
 
 // Close lets the channel go; the connection is its owner's.
@@ -100,9 +109,14 @@ func NewMessagePublisher(conn *PublishConnection, exchange string) *MessagePubli
 // (a message an alternate exchange took counts as routed). Any error leaves
 // the message unsent as far as the caller knows (PublishFailure names why);
 // sending it again is safe when its consumers drop repeats by its id.
+//
+// When ctx has a span and msg's headers carry no traceparent, the span goes
+// as one: cloudEvents_traceparent for a binary-mode CloudEvent, the
+// traceparent header otherwise; msg's own table is not changed.
 func (p *MessagePublisher) Publish(ctx context.Context, key string, msg amqp.Publishing) error {
 	ctx, cancel := context.WithTimeout(ctx, ConfirmTimeout)
 	defer cancel()
+	msg.Headers = withTraceHeader(ctx, msg.Headers)
 	return p.confirm.publish(ctx, p.exchange, key, msg)
 }
 

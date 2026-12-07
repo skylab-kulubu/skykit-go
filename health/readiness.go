@@ -22,12 +22,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/skylab-kulubu/skykit-go/internal/prom"
+	"github.com/skylab-kulubu/skykit-go/internal/safetext"
 )
 
 // Database is what readiness pings: the service's own PostgreSQL
@@ -60,8 +62,11 @@ type Options struct {
 	PingTimeout time.Duration
 	MaxAge      time.Duration
 	Now         func() time.Time
-	// Logf says when the database stops answering and when it is back,
-	// once each. Nil logs nothing.
+	// Logger says when the database stops answering (warn, with the
+	// error, its PostgreSQL message, e-mail and IPv4 addresses masked) and when it is back (info), once each, as slog records with
+	// the context of the Check that saw it. It takes the place of Logf.
+	Logger *slog.Logger
+	// Logf says the same as text when Logger is nil. Nil logs nothing.
 	Logf func(format string, args ...any)
 }
 
@@ -71,6 +76,7 @@ type Readiness struct {
 	timeout  time.Duration
 	maxAge   time.Duration
 	now      func() time.Time
+	logger   *slog.Logger
 	logf     func(format string, args ...any)
 	draining atomic.Bool
 	failures atomic.Uint64
@@ -92,7 +98,7 @@ type ping struct {
 // alone.
 func NewReadiness(db Database, options Options) *Readiness {
 	r := &Readiness{
-		db: db, timeout: options.PingTimeout, maxAge: options.MaxAge, now: options.Now, logf: options.Logf,
+		db: db, timeout: options.PingTimeout, maxAge: options.MaxAge, now: options.Now, logger: options.Logger, logf: options.Logf,
 	}
 	if r.timeout <= 0 {
 		r.timeout = DefaultPingTimeout
@@ -174,8 +180,12 @@ func (r *Readiness) Check(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {
+	case err != nil && !r.failing && r.logger != nil:
+		r.logger.LogAttrs(ctx, slog.LevelWarn, "readiness: not ready, the database does not answer", slog.String("error", safetext.Error(err)))
 	case err != nil && !r.failing:
-		r.logf("readiness: not ready, the database does not answer: %v", err)
+		r.logf("readiness: not ready, the database does not answer: %s", safetext.Error(err))
+	case err == nil && r.failing && r.logger != nil:
+		r.logger.LogAttrs(ctx, slog.LevelInfo, "readiness: ready again, the database answers")
 	case err == nil && r.failing:
 		r.logf("readiness: ready again, the database answers")
 	}
