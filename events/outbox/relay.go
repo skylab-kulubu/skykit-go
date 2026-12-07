@@ -26,6 +26,9 @@ import (
 // *events.Publisher, which opens its connection and channel when it needs
 // them, waits for the confirm and fails on a nack, a return, a blocked
 // connection or no answer in time (events.PublishFailure names why).
+// Publish must bound its own time: the relay calls it with a context that
+// is never cancelled (a publish under way when the relay stops is finished),
+// as events.Publisher does with events.ConfirmTimeout.
 type Publisher interface {
 	Publish(ctx context.Context, m events.Publishing) error
 }
@@ -95,7 +98,10 @@ func connectionFailure(reason string) bool {
 // connection puts off the row it happened on and ends the pass, the rest of
 // the batch untouched; the relay then waits as a whole (RetryWait of its
 // failures in a row, jittered; reset by the next confirm) before it tries
-// again, so an outage costs no row a longer wait than the others.
+// again, so an outage costs no row much longer a wait than the others. The
+// row it happened on waits the relay's wait and its own on top: a failure
+// that looks like the connection's but is the row's (a channel closed by a
+// refused topic permission on its routing key) holds no other row up.
 type Relay struct {
 	db        *pgxpool.Pool
 	outbox    Outbox
@@ -283,9 +289,13 @@ func (r *Relay) pass(ctx context.Context) (passResult, error) {
 				r.connFailures = 0
 			}
 			r.connFailures++
-			wait = jittered(RetryWait(r.connFailures))
+			result.connWait = jittered(RetryWait(r.connFailures))
 			r.mu.Unlock()
-			result.connWait = wait
+			// The row after the relay's wait, by its own count too: a
+			// failure that is in fact the row's (a channel closed by a
+			// refused permission on its key) does not make it the first
+			// row taken after every wait, which would hold the outbox up.
+			wait = result.connWait + jittered(RetryWait(x.attempts+1))
 		} else {
 			wait = jittered(RetryWait(x.attempts + 1))
 		}

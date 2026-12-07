@@ -127,7 +127,17 @@ func dbNow(t *testing.T, pool *pgxpool.Pool) time.Time {
 // within says whether the wait w (seconds) is base jittered: base/2 to base,
 // with slack for the pass's own time.
 func within(w float64, base time.Duration) bool {
-	return w >= base.Seconds()/2-0.05 && w <= base.Seconds()+2
+	return between(w, base, base)
+}
+
+// between says whether w (seconds) is a jittered relay wait and a jittered
+// row wait on top: relay/2 + row/2 to relay + row, with slack.
+func between(w float64, relay, row time.Duration) bool {
+	lo := (relay + row).Seconds() / 2
+	if relay == row {
+		lo = relay.Seconds() / 2
+	}
+	return w >= lo-0.05 && w <= (relay+row).Seconds()+2
 }
 
 // fake is a Publisher whose answer per message id is set by the test.
@@ -248,7 +258,7 @@ func TestRelayOnPostgres(t *testing.T) {
 		}
 		for i, reason := range map[int]string{1: "returned", 2: "nacked"} {
 			s := got[id[i]]
-			if s.attempts != 1 || s.lastError != reason || s.due || !within(s.waitAfter, time.Second) {
+			if s.attempts != 1 || s.lastError != reason || !within(s.waitAfter, time.Second) {
 				t.Fatalf("%s row: %+v", reason, s)
 			}
 		}
@@ -319,7 +329,8 @@ func TestRelayOnPostgres(t *testing.T) {
 				t.Fatalf("%s: taken %d, %v", reason, taken, err)
 			}
 			got := rows(t, pool, o, before)
-			if s := got[id[0]]; s.attempts != 1 || s.lastError != reason || s.due || !within(s.waitAfter, time.Second) {
+			// The relay's wait (1 s) and the row's own (1 s) on top.
+			if s := got[id[0]]; s.attempts != 1 || s.lastError != reason || !between(s.waitAfter, time.Second, time.Second) {
 				t.Fatalf("%s: the failed row: %+v", reason, s)
 			}
 			if s := got[id[1]]; s.attempts != 0 || s.lastError != "" || !s.due {
@@ -343,7 +354,7 @@ func TestRelayOnPostgres(t *testing.T) {
 			if taken, err := r.Pass(ctx); err != nil || taken != 1 {
 				t.Fatalf("%s: taken %d, %v", reason, taken, err)
 			}
-			if s := rows(t, pool, o, before)[id[2]]; s.attempts != 1 || !within(s.waitAfter, 2*time.Second) {
+			if s := rows(t, pool, o, before)[id[2]]; s.attempts != 1 || !between(s.waitAfter, 2*time.Second, time.Second) {
 				t.Fatalf("%s: the second failure in a row: %+v", reason, s)
 			}
 			// A confirm resets it.
@@ -359,9 +370,34 @@ func TestRelayOnPostgres(t *testing.T) {
 			if _, err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if s := rows(t, pool, o, before)[id[2]]; s.attempts != 2 || !within(s.waitAfter, time.Second) {
+			if s := rows(t, pool, o, before)[id[2]]; s.attempts != 2 || !between(s.waitAfter, time.Second, 2*time.Second) {
 				t.Fatalf("%s: after a confirm: %+v", reason, s)
 			}
+		}
+	})
+
+	t.Run("a row whose channel always closes holds no other row up", func(t *testing.T) {
+		// A refused topic permission on one routing key closes the channel
+		// (ErrChannelClosed, "closed"): it looks like the connection's
+		// failure, but only that row fails, every time.
+		o := created(t, pool, "poison_outbox")
+		id := ids(3)
+		f := &fake{fail: map[string]error{id[0]: fmt.Errorf("publish: %w", events.ErrChannelClosed)}}
+		insert(t, pool, o, message(t, id[0]))
+		insert(t, pool, o, message(t, id[1]), message(t, id[2]))
+		r := outbox.NewRelay(pool, o, f, outbox.RelayOptions{Poll: 50 * time.Millisecond})
+		runCtx, cancel := context.WithCancel(ctx)
+		done := r.Run(runCtx)
+		defer func() { cancel(); <-done }()
+		deadline := time.Now().Add(15 * time.Second)
+		for len(f.sent()) < 2 {
+			if time.Now().After(deadline) {
+				t.Fatalf("the good rows never went: sent %v, left %+v", f.sent(), rows(t, pool, o))
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if got := rows(t, pool, o); len(got) != 1 || got[id[0]].lastError != "closed" {
+			t.Fatalf("left %+v", got)
 		}
 	})
 

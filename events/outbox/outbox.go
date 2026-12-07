@@ -149,7 +149,6 @@ type envelope struct {
 	Time            string          `json:"time"`
 	DataContentType string          `json:"datacontenttype"`
 	DataSchema      string          `json:"dataschema,omitempty"`
-	TraceParent     string          `json:"traceparent,omitempty"`
 	Data            json.RawMessage `json:"data"`
 }
 
@@ -194,14 +193,14 @@ func (m Message) validate() error {
 	if len(m.Body) == 0 || len(m.Body) > events.MaxBody {
 		return fmt.Errorf("%w: body of %d bytes (1 to %d)", ErrInvalid, len(m.Body), events.MaxBody)
 	}
-	// The consumer drops repeats by the body's id: it must be the row's.
-	var ce struct {
-		SpecVersion string `json:"specversion"`
-		ID          string `json:"id"`
-		Type        string `json:"type"`
+	// What a consumer would refuse (events' decoder) is refused here; and
+	// the consumer drops repeats by the body's id: it must be the row's.
+	e, err := events.DecodeCloudEvent(events.Message{Body: m.Body, ContentType: events.CloudEventsContentType})
+	if err != nil {
+		return fmt.Errorf("%w: the body is not a CloudEvent a consumer takes", ErrInvalid)
 	}
-	if json.Unmarshal(m.Body, &ce) != nil || ce.SpecVersion != "1.0" || ce.ID != m.ID || ce.Type != m.Type {
-		return fmt.Errorf("%w: the body is not a CloudEvent with the message's id and type", ErrInvalid)
+	if e.ID != m.ID || e.Type != m.Type {
+		return fmt.Errorf("%w: the body's id and type are not the message's", ErrInvalid)
 	}
 	return nil
 }
