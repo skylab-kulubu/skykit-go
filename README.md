@@ -4,7 +4,7 @@ SKY LAB'ın Go servislerinin (core-backend, skymail-backend, skynotify-backend) 
 
 Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/`) [skylab-kulubu/e-skylab](https://github.com/skylab-kulubu/e-skylab) deposundadır.
 
-> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.4.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `events` (the RabbitMQ consumer of Integration events, the confirmed publisher, delayed retries, TLS, the `skylab_events_*` families), `testkit/postgres` and `testkit/rabbitmq` (a disposable PostgreSQL and RabbitMQ for tests). `v0.x`: the API may still change between minor versions. MIT licensed.
+> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.4.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `events` (the RabbitMQ consumer of Integration events, the confirmed publisher, delayed retries, TLS, the `skylab_events_*` families), `events/outbox` (the transactional outbox and its confirmed relay), `testkit/postgres` and `testkit/rabbitmq` (a disposable PostgreSQL and RabbitMQ for tests). `v0.x`: the API may still change between minor versions. MIT licensed.
 
 ## Paketler
 
@@ -14,6 +14,7 @@ Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/
 | [`health`](health) | Hazırlık (`Readiness`): görev kapanmıyor ve kendi veritabanı cevap veriyor mu; tek ping'i bütün çağıranlar paylaşır, cevap 1 sn yeniden kullanılır, kapanışta `Drain`. `skylab_readiness_database_failures_total`. | core, skymail, skynotify `internal/health` |
 | [`outboxmetrics`](outboxmetrics) | Giden kutularının ortak ölçüleri: `skylab_outbox_pending`, `_oldest_pending_seconds`, `_given_up_total`, `_read_errors_total`, `_last_read_timestamp_seconds`. Vazgeçme sayacı (`Counters`), veritabanından okunan birikim (`Gauges`), tablo başına tek sorgu (`Query`, `PostgresReader`). İsteğe bağlı `kind` etiketi. | core `internal/outbox`; skymail `internal/notices/metrics.go` |
 | [`events`](events) | RabbitMQ olay altyapısı (ADR-0071): tüketici (servisin açtığı kuyrukları okur, olayı kaynağı ve kimliğiyle `consumed_events`'e işleyicinin işlemiyle aynı veritabanı işleminde yazar; tekrar teslim ikinci etki yapmaz), CloudEvents 1.0 (yapılı ve ikili kip), süreç içi ve gecikmeli yeniden deneme (bekleme kuyrukları, servisin yeniden deneme exchange'i), DLQ, yayıncı onaylı (publisher confirms, mandatory) ayrı yayın bağlantısı, kaynak alarmında bekletmeyen yayın, TLS (`RABBITMQ_TLS`, `RABBITMQ_CA_CERT_FILE`; zincir ve ad doğrulaması), `consumed_events` temizliği. Ölçüler her serviste `skylab_events_*`. | core `internal/events` (taşındı), skymail `internal/events` (kopya) |
+| [`events/outbox`](events/outbox) | İşlemsel giden kutusu (transactional outbox): servis kendi mesajını değişikliğin veritabanı işleminde tabloya yazar (`Insert`; aynı `id` ikinci kez yazılmaz, `ON CONFLICT DO NOTHING`: ADR-0106 cevaplarının belirlenimli kimliği), her kopyadaki aktarıcı (`Relay`) işlem kapandıktan sonra satırları `FOR UPDATE SKIP LOCKED` ile alır, `events.Publisher` ile onaylı (confirms, mandatory) yayımlar ve yalnız onaylananı siler; onaysız (bağlantı yok, kaynak alarmı, nack, `basic.return`, zaman aşımı) satır kalır, 1 sn'den 5 dk'ya üstel ertelenir, vazgeçilmez. Tablo şeması `Schema` (servis göçüne kopyalar), birikim `outboxmetrics` ile (`Source`, `Metric`), aktarıcının sayaçları `skylab_outbox_published_total`, `skylab_outbox_publish_failures_total{reason}`. | core `internal/coreevents/relay.go` (`core_event_outbox`; taşınmadı, ayrı iş); skymail `exchange_commands` aktarıcısı |
 | [`testkit/postgres`](testkit/postgres) | Testler için tek kullanımlık PostgreSQL: testin kendi kabı (`docker run`, veri tmpfs'te, kap `-v` ile silinir) ya da ortamın gösterdiği sunucuda testin kendi veritabanı. Docker yoksa test atlanır. | core, skymail, skynotify `internal/testpostgres` |
 | [`testkit/rabbitmq`](testkit/rabbitmq) | Testler için tek kullanımlık RabbitMQ 4 (Keycloak testleriyle aynı imaj ve özet): düz AMQP ve TLS dinleyicisi (platformunki gibi iki katmanlı CA'dan sertifika), yönetici kanalı, `rabbitmqctl`, kullanıcı ekleme. Docker yoksa test atlanır. | core, skymail `internal/testrabbitmq` |
 
@@ -100,6 +101,25 @@ cleanup.Run(ctx)
 ```
 
 Kendi olaylarını yayımlayan servis: `events.NewPublisher(publishing, "core.events", "core")` ve `Publish` (onay gelene kadar bekler; hata türü `events.PublishFailure`).
+
+Kendi mesajını giden kutusundan yayımlayan servis (`events/outbox`):
+
+```go
+import "github.com/skylab-kulubu/skykit-go/events/outbox"
+
+box, err := outbox.New("skynotify_event_outbox") // tablo: box.Schema(), servisin kendi göçünde
+publisher := events.NewPublisher(publishing, "skynotify.events", "skynotify")
+relay := outbox.NewRelay(pool, box, publisher, outbox.RelayOptions{Logf: log.Printf})
+done := relay.Run(ctx)
+
+// Değişikliğin işleminde:
+inserted, err := box.Insert(ctx, tx, outbox.Message{ID: id, RoutingKey: "skynotify.account.erasure_completed",
+	Type: "com.yildizskylab.skynotify.account.erasure_completed", Body: cloudEvent})
+// tx.Commit'ten sonra: relay.Wake()
+
+// /v1/metrics: relay.Prometheus() + outboxmetrics.Gauges (outboxmetrics.Query([]outboxmetrics.Source{box.Source()}),
+// GaugeOptions{Outboxes: []outboxmetrics.Outbox{box.Metric()}})
+```
 
 Kendi kuyruk döngüsü olan süreç (ör. SkyMail'in Exchange işçisi): `events.Dial(broker, "ad")` tüketicinin bağlantı ayarlarıyla (SASL PLAIN, heartbeat, TLS açıksa zincir ve ad doğrulaması) bağlanır; bağlantı çağıranındır (`NotifyClose` ile kopmayı görür, bekleyip yeniden çağırır). CloudEvents olmayan mesajlar (komut, sonuç) `events.NewMessagePublisher(events.NewNamedPublishConnection(broker, "ad"), "exchange")` ve `Publish(ctx, key, amqp.Publishing)` ile aynı onaylı, mandatory yoldan gider; bağlantı koptuysa sonraki yayın yeniden bağlanır. `publishing.State()` bağlantının açık/engelli durumunu verir.
 
