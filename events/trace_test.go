@@ -249,3 +249,19 @@ func TestTraceParentFromHeaders(t *testing.T) {
 		}
 	}
 }
+
+// WithTraceParent writes ctx's span into a body without a traceparent, and
+// leaves the body as it was when ctx has no valid span.
+func TestWithTraceParentFromContext(t *testing.T) {
+	traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled,
+	}))
+	if got := string(WithTraceParent(ctx, []byte(`{"id":"1"}`))); got != `{"traceparent":"`+testTraceParent+`","id":"1"}` {
+		t.Fatalf("with a span: %s", got)
+	}
+	if got := string(WithTraceParent(context.Background(), []byte(`{"id":"1"}`))); got != `{"id":"1"}` {
+		t.Fatalf("without a span: %s", got)
+	}
+}

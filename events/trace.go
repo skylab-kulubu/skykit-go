@@ -35,6 +35,15 @@ func traceParentOf(ctx context.Context) string {
 	return carrier.Get("traceparent")
 }
 
+// WithTraceParent is a structured-mode CloudEvent's body with ctx's span as
+// its traceparent member, when ctx has a valid span and the body is a JSON
+// object without one: for a row written to an outbox, so the relay that
+// publishes it later (with no span of the request) carries the request's
+// trace on. Anything else comes back as it was.
+func WithTraceParent(ctx context.Context, body []byte) []byte {
+	return withTraceParent(body, traceParentOf(ctx))
+}
+
 // withTraceParent is a structured-mode CloudEvent's body with traceparent
 // as its traceparent member, when the body is a JSON object that has no
 // traceparent member (an outbox row's traceparent, stored when it was
