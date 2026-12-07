@@ -10,6 +10,8 @@ name: Checks
 #   module's own dependencies are checked at the versions go.mod requires.
 # - test: go test -race on go.mod's toolchain and on the newest, each test
 #   database in a container of its own (testkit/postgres); no test may skip.
+# obs/zerologobs is a module of its own (so the slog services do not get
+# zerolog): every job runs on it too, in the same step as the root module.
 # One required check: gate.
 on:
   pull_request:
@@ -44,6 +46,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             tools/go.sum
+            obs/zerologobs/go.sum
 
       - name: gofmt
         run: |
@@ -61,12 +64,17 @@ jobs:
         run: |
           go mod tidy -diff
           (cd tools && go mod tidy -diff)
+          (cd obs/zerologobs && go mod tidy -diff)
 
       - name: go vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          (cd obs/zerologobs && go vet ./...)
 
       - name: staticcheck
-        run: go tool -modfile=tools/go.mod staticcheck ./...
+        run: |
+          go tool -modfile=tools/go.mod staticcheck ./...
+          (cd obs/zerologobs && go tool -modfile=../../tools/go.mod staticcheck ./...)
 
   vulncheck:
     runs-on: ubuntu-latest
@@ -81,9 +89,12 @@ jobs:
           cache-dependency-path: |
             go.sum
             tools/go.sum
+            obs/zerologobs/go.sum
 
       - name: govulncheck
-        run: go tool -modfile=tools/go.mod govulncheck ./...
+        run: |
+          go tool -modfile=tools/go.mod govulncheck ./...
+          (cd obs/zerologobs && go tool -modfile=../../tools/go.mod govulncheck ./...)
 
   test:
     name: test (go ${{ matrix.go == 'go.mod' && 'from go.mod' || matrix.go }})
@@ -110,10 +121,15 @@ jobs:
           go-version-file: ${{ matrix.go == 'go.mod' && 'go.mod' || '' }}
           go-version: ${{ matrix.go != 'go.mod' && matrix.go || '' }}
           check-latest: ${{ matrix.go != 'go.mod' }}
+          cache-dependency-path: |
+            go.sum
+            obs/zerologobs/go.sum
 
       - name: go test -race
         shell: bash
-        run: go test -race -count=1 -timeout 10m -v ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+        run: |
+          go test -race -count=1 -timeout 10m -v ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+          (cd obs/zerologobs && go test -race -count=1 -timeout 5m -v ./...) 2>&1 | tee -a "$RUNNER_TEMP/test.log"
 
       # A test that cannot reach Docker skips itself and the run stays green,
       # which would mean the database tests did not run. Fail on any skip.

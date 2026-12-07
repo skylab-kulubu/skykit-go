@@ -442,6 +442,10 @@ func TestBroker(t *testing.T) {
 		testDialTLSRefused(t, broker, config)
 	})
 
+	t.Run("the publisher's span is the handler's parent, through the broker", func(t *testing.T) {
+		testTraceChain(t, broker, config, pool)
+	})
+
 	t.Run("a resource alarm sends the copies to the DLQ and holds up nothing", func(t *testing.T) {
 		testAlarm(t, broker, config, pool)
 	})
