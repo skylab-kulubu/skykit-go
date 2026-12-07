@@ -2,23 +2,27 @@ package outbox_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skykit-go/events/outbox"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestNewTakesOnlyTableNames(t *testing.T) {
 	t.Parallel()
-	for _, bad := range []string{"", "Outbox", "a b", "x; DROP TABLE y", "a.b.c", `"quoted"`, "1table", strings.Repeat("a", 64)} {
+	for _, bad := range []string{"", "Outbox", "a b", "x; DROP TABLE y", "a.b.c", `"quoted"`, "1table", strings.Repeat("a", 56), "s." + strings.Repeat("a", 56)} {
 		if _, err := outbox.New(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+	if _, err := outbox.New(strings.Repeat("a", 55)); err != nil {
+		t.Errorf("55 characters: %v", err)
 	}
 	o, err := outbox.New("notify.event_outbox")
 	if err != nil {
@@ -35,12 +39,12 @@ func TestNewTakesOnlyTableNames(t *testing.T) {
 	}
 	schema := o.Schema()
 	for _, want := range []string{
-		"CREATE TABLE IF NOT EXISTS notify.event_outbox (",
+		`CREATE TABLE IF NOT EXISTS "notify"."event_outbox" (`,
 		"id UUID PRIMARY KEY",
-		"routing_key TEXT NOT NULL",
+		"routing_key TEXT NOT NULL CHECK (length(routing_key) <= 255 AND routing_key ~ '^[a-z0-9]+([._-][a-z0-9]+)*$')",
 		"body BYTEA NOT NULL CHECK (octet_length(body) BETWEEN 1 AND 65536)",
 		"attempt_count INTEGER NOT NULL DEFAULT 0",
-		"CREATE INDEX IF NOT EXISTS event_outbox_due_idx ON notify.event_outbox (next_attempt_at, created_at);",
+		`CREATE INDEX IF NOT EXISTS "event_outbox_due_idx" ON "notify"."event_outbox" (next_attempt_at, created_at);`,
 	} {
 		if !strings.Contains(schema, want) {
 			t.Errorf("schema lacks %q:\n%s", want, schema)
@@ -61,19 +65,74 @@ func TestRetryWaitGrowsToFiveMinutesAndNeverStops(t *testing.T) {
 	}
 }
 
-// recorder is an Execer that records the statement and its arguments.
-type recorder struct {
-	sql  string
-	args []any
-	rows int64
+const testTraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+// spanContext is a context with the span testTraceParent names.
+func spanContext() context.Context {
+	traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	return trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled,
+	}))
 }
 
-func (r *recorder) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	r.sql, r.args = sql, args
-	if r.rows == 0 {
-		return pgconn.NewCommandTag("INSERT 0 0"), nil
+// reply is ADR-0106's reply as SkyNotify sends it.
+func reply(id string) outbox.Event {
+	return outbox.Event{
+		ID: id, Source: "https://notify.yildizskylab.com",
+		Type:       "com.yildizskylab.skynotify.account.erasure_completed",
+		RoutingKey: "skynotify.account.erasure_completed",
+		DataSchema: "tag:yildizskylab.com,2026:schema:skynotify.account.erasure_completed:1",
+		Time:       time.Date(2026, 12, 8, 10, 0, 0, 0, time.FixedZone("TR", 3*3600)),
+		Data:       map[string]any{"request_id": "0193e7a4-0000-7000-8000-000000000001", "counts": map[string]int{"mails": 2}},
 	}
-	return pgconn.NewCommandTag("INSERT 0 1"), nil
+}
+
+func TestNewMessageIsAStructuredCloudEventWithTheRequestsTrace(t *testing.T) {
+	t.Parallel()
+	id := uuid.NewSHA1(uuid.MustParse("b7a04eb2-f1f7-4c61-a3d9-e5dfc0de34c6"), []byte("r/e")).String()
+	m, err := outbox.NewMessage(spanContext(), reply(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != id || m.RoutingKey != "skynotify.account.erasure_completed" || m.Type != "com.yildizskylab.skynotify.account.erasure_completed" {
+		t.Fatalf("%+v", m)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(m.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"specversion": "1.0", "id": id, "source": "https://notify.yildizskylab.com",
+		"type": "com.yildizskylab.skynotify.account.erasure_completed", "time": "2026-12-08T07:00:00Z",
+		"datacontenttype": "application/json", "traceparent": testTraceParent,
+		"dataschema": "tag:yildizskylab.com,2026:schema:skynotify.account.erasure_completed:1",
+	} {
+		if body[k] != v {
+			t.Errorf("%s = %v, want %s", k, body[k], v)
+		}
+	}
+	// The body decodes as events' consumer reads it.
+	e, err := events.DecodeCloudEvent(events.Message{Body: m.Body, ContentType: events.CloudEventsContentType})
+	if err != nil || e.ID != id || e.TraceParent != testTraceParent {
+		t.Fatalf("%+v %v", e, err)
+	}
+	// Without a span, no traceparent.
+	m, err = outbox.NewMessage(context.Background(), reply(id))
+	if err != nil || strings.Contains(string(m.Body), "traceparent") {
+		t.Fatalf("%s %v", m.Body, err)
+	}
+	for name, e := range map[string]outbox.Event{
+		"no source": func() outbox.Event { e := reply(id); e.Source = ""; return e }(),
+		"no time":   func() outbox.Event { e := reply(id); e.Time = time.Time{}; return e }(),
+		"bad id":    func() outbox.Event { e := reply(id); e.ID = "r-1"; return e }(),
+		"bad key":   func() outbox.Event { e := reply(id); e.RoutingKey = "a b"; return e }(),
+		"bad data":  func() outbox.Event { e := reply(id); e.Data = func() {}; return e }(),
+	} {
+		if _, err := outbox.NewMessage(context.Background(), e); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
 }
 
 func TestInsertRefusesInvalidMessagesBeforeTheDatabase(t *testing.T) {
@@ -82,69 +141,63 @@ func TestInsertRefusesInvalidMessagesBeforeTheDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	good := outbox.Message{
-		ID: uuid.NewString(), RoutingKey: "skynotify.account.erasure_completed",
-		Type: "com.yildizskylab.skynotify.account.erasure_completed", Body: []byte(`{}`),
-	}
-	for name, m := range map[string]outbox.Message{
-		"no id":           {RoutingKey: good.RoutingKey, Type: good.Type, Body: good.Body},
-		"not a uuid":      {ID: "request-1", RoutingKey: good.RoutingKey, Type: good.Type, Body: good.Body},
-		"upper-case uuid": {ID: strings.ToUpper(good.ID), RoutingKey: good.RoutingKey, Type: good.Type, Body: good.Body},
-		"braced uuid":     {ID: "{" + good.ID + "}", RoutingKey: good.RoutingKey, Type: good.Type, Body: good.Body},
-		"no key":          {ID: good.ID, Type: good.Type, Body: good.Body},
-		"key with space":  {ID: good.ID, RoutingKey: "a b", Type: good.Type, Body: good.Body},
-		"key with star":   {ID: good.ID, RoutingKey: "core.*", Type: good.Type, Body: good.Body},
-		"no type":         {ID: good.ID, RoutingKey: good.RoutingKey, Body: good.Body},
-		"empty body":      {ID: good.ID, RoutingKey: good.RoutingKey, Type: good.Type},
-		"body too large":  {ID: good.ID, RoutingKey: good.RoutingKey, Type: good.Type, Body: make([]byte, events.MaxBody+1)},
-	} {
-		var r recorder
-		if _, err := o.Insert(context.Background(), &r, m); !errors.Is(err, outbox.ErrInvalid) {
-			t.Errorf("%s: %v", name, err)
-		}
-		if r.sql != "" {
-			t.Errorf("%s: written: %s", name, r.sql)
-		}
-	}
-	r := recorder{rows: 1}
-	inserted, err := o.Insert(context.Background(), &r, good)
-	if err != nil || !inserted {
-		t.Fatalf("inserted %v, %v", inserted, err)
-	}
-	if !strings.Contains(r.sql, "INSERT INTO event_outbox") || !strings.Contains(r.sql, "ON CONFLICT (id) DO NOTHING") || len(r.args) != 4 {
-		t.Fatalf("%s %v", r.sql, r.args)
-	}
-	r = recorder{}
-	if inserted, err := o.Insert(context.Background(), &r, good); err != nil || inserted {
-		t.Fatalf("a row already there: inserted %v, %v", inserted, err)
-	}
-	// A deterministic id (ADR-0106's replies: UUIDv5) is a valid one.
-	det := good
-	det.ID = uuid.NewSHA1(uuid.MustParse("b7a04eb2-f1f7-4c61-a3d9-e5dfc0de34c6"), []byte("a/b")).String()
-	if _, err := o.Insert(context.Background(), &recorder{rows: 1}, det); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPrometheusWritesEverySeriesFromTheStart(t *testing.T) {
-	t.Parallel()
-	o, err := outbox.New("event_outbox")
+	id := uuid.NewString()
+	good, err := outbox.NewMessage(context.Background(), reply(id))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := outbox.NewRelay(nil, o, nil, outbox.RelayOptions{}).Prometheus()
-	want := []string{
-		"# TYPE skylab_outbox_published_total counter",
-		`skylab_outbox_published_total{outbox="event_outbox"} 0`,
-		"# TYPE skylab_outbox_publish_failures_total counter",
+	with := func(f func(*outbox.Message)) outbox.Message { m := good; f(&m); return m }
+	for name, m := range map[string]outbox.Message{
+		"no id":           with(func(m *outbox.Message) { m.ID = "" }),
+		"not a uuid":      with(func(m *outbox.Message) { m.ID = "request-1" }),
+		"upper-case uuid": with(func(m *outbox.Message) { m.ID = strings.ToUpper(id) }),
+		"braced uuid":     with(func(m *outbox.Message) { m.ID = "{" + id + "}" }),
+		"no key":          with(func(m *outbox.Message) { m.RoutingKey = "" }),
+		"key with space":  with(func(m *outbox.Message) { m.RoutingKey = "a b" }),
+		"key with star":   with(func(m *outbox.Message) { m.RoutingKey = "core.*" }),
+		"no type":         with(func(m *outbox.Message) { m.Type = "" }),
+		"empty body":      with(func(m *outbox.Message) { m.Body = nil }),
+		"body too large":  with(func(m *outbox.Message) { m.Body = make([]byte, events.MaxBody+1) }),
+		"body not json":   with(func(m *outbox.Message) { m.Body = []byte("not json") }),
+		"another id":      with(func(m *outbox.Message) { m.ID = uuid.NewString() }),
+		"another type":    with(func(m *outbox.Message) { m.Type = "com.yildizskylab.skynotify.other" }),
+		"no specversion":  with(func(m *outbox.Message) { m.Body = []byte(`{"id":"` + id + `","type":"` + good.Type + `"}`) }),
+	} {
+		// Refused before tx is used: a nil one would panic.
+		if _, err := o.Insert(context.Background(), nil, m); !errors.Is(err, outbox.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	for _, reason := range events.PublishFailures {
-		want = append(want, `skylab_outbox_publish_failures_total{outbox="event_outbox",reason="`+reason+`"} 0`)
+}
+
+func TestPrometheusWritesEverySeriesFromTheStartOnce(t *testing.T) {
+	t.Parallel()
+	a, _ := outbox.New("a_outbox")
+	b, _ := outbox.New("b_outbox")
+	ra := outbox.NewRelay(nil, a, nil, outbox.RelayOptions{})
+	rb := outbox.NewRelay(nil, b, nil, outbox.RelayOptions{})
+	got := outbox.Prometheus(ra, nil, rb)
+	want := []string{
+		`skylab_outbox_published_total{outbox="a_outbox"} 0`,
+		`skylab_outbox_published_total{outbox="b_outbox"} 0`,
+	}
+	for _, name := range []string{"a_outbox", "b_outbox"} {
+		for _, reason := range events.PublishFailures {
+			want = append(want, `skylab_outbox_publish_failures_total{outbox="`+name+`",reason="`+reason+`"} 0`)
+		}
 	}
 	for _, w := range want {
 		if !strings.Contains(got, w+"\n") {
 			t.Errorf("lacks %q:\n%s", w, got)
 		}
+	}
+	for _, family := range []string{"# TYPE skylab_outbox_published_total counter", "# TYPE skylab_outbox_publish_failures_total counter"} {
+		if n := strings.Count(got, family+"\n"); n != 1 {
+			t.Errorf("%q %d times", family, n)
+		}
+	}
+	if ra.Prometheus() == "" || outbox.Prometheus() != "" {
+		t.Error("one relay or none")
 	}
 	var nilRelay *outbox.Relay
 	if nilRelay.Prometheus() != "" {

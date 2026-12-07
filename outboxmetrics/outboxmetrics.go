@@ -11,6 +11,10 @@
 //	skylab_outbox_read_errors_total                      counter  failed reads of the two gauges
 //	skylab_outbox_last_read_timestamp_seconds            gauge    Unix time of the last good read; 0 before the first
 //
+// The relay of events/outbox writes two more skylab_outbox_* families of
+// its own (published rows, failed publishes by reason); it never gives up,
+// so its outboxes have no given_up series' reasons.
+//
 // One name for one measure across services: the service is told apart by
 // the scrape target, not by a label. Labels are table names, kind words and
 // reasons only: never a person, an address, an id or a Group path. The kind
