@@ -30,9 +30,10 @@ var DefaultSkip = []string{"/healthz", "/readyz", "/livez", "/metrics", "/v1/met
 
 // HTTPOptions are NewHTTP's settings.
 type HTTPOptions struct {
-	// Skip are the paths (exact, as requested) that are not logged, traced
-	// or measured; they still get their X-Request-Id. nil is DefaultSkip;
-	// an empty, non-nil list skips nothing.
+	// Skip are the paths that are not logged, traced or measured; they
+	// still get their X-Request-Id. A path matches whatever its case and a
+	// trailing slash (/Healthz/ is /healthz), as Fiber's default routing
+	// does. nil is DefaultSkip; an empty, non-nil list skips nothing.
 	Skip []string
 	// Logger writes the access lines; nil is slog.Default() at the time of
 	// the request.
@@ -57,9 +58,21 @@ func NewHTTP(opts HTTPOptions) *HTTP {
 	}
 	h := &HTTP{skip: map[string]bool{}, logger: opts.Logger, duration: newHistogram()}
 	for _, path := range skip {
-		h.skip[path] = true
+		h.skip[skipKey(path)] = true
 	}
 	return h
+}
+
+// skipKey is a path as Skip compares it: lower case, without a trailing
+// slash (the root stays "/").
+func skipKey(path string) string {
+	if len(path) > 1 {
+		path = strings.TrimRight(path, "/")
+		if path == "" {
+			path = "/"
+		}
+	}
+	return strings.ToLower(path)
 }
 
 // Middleware is the first handler of a Fiber v3 app (app.Use before every
@@ -78,8 +91,13 @@ func NewHTTP(opts HTTPOptions) *HTTP {
 //     http_server_request_duration_seconds{method,route,status_code},
 //     http_server_active_requests.
 //
-// The route is the template the request matched, UnmatchedRoute when it
-// matched none. An error a handler returns goes to the app's error handler
+// The route is the template the request matched. A request a middleware
+// mounted with Use answered before any route did (an auth gate's 401 on a
+// group, a handler on app.Use("/t/o", ...)) is labelled by that Use's
+// prefix (/v1, /t/o), as is a 404 that went through it. A middleware on
+// the root, app.Use(fn), has no prefix to name: what it answers is
+// UnmatchedRoute, like a request that reached no route at all; mount an
+// auth gate on the group it guards rather than on the app. An error a handler returns goes to the app's error handler
 // here, so the status logged and measured is the one the caller gets;
 // Middleware itself then returns nil.
 func (h *HTTP) Middleware() fiber.Handler {
@@ -94,7 +112,7 @@ func (h *HTTP) Middleware() fiber.Handler {
 		c.Set(RequestIDHeader, id)
 		c.Locals(requestIDKey{}, id)
 		ctx := context.WithValue(c.Context(), requestIDKey{}, id)
-		if h.skip[c.Path()] {
+		if h.skip[skipKey(c.Path())] {
 			c.SetContext(ctx)
 			return c.Next()
 		}
@@ -123,9 +141,8 @@ func (h *HTTP) Middleware() fiber.Handler {
 
 		elapsed := time.Since(start)
 		status := c.Response().StatusCode()
-		route := UnmatchedRoute
-		if c.Matched() {
-			route = c.Route().Path
+		route := routeLabel(c)
+		if route != UnmatchedRoute {
 			span.SetName(method + " " + route)
 			span.SetAttributes(attribute.String("http.route", route))
 		}
@@ -157,6 +174,24 @@ func (h *HTTP) Middleware() fiber.Handler {
 		logger.LogAttrs(ctx, level, "http request", attrs...)
 		return nil
 	}
+}
+
+// routeLabel is the request's route: the template of the route it matched;
+// else the prefix of the deepest Use middleware it reached, when that is
+// not the root; else UnmatchedRoute. Both are registered paths, never the
+// request's own, so the labels are as many as the app's routes.
+func routeLabel(c fiber.Ctx) string {
+	if c.Matched() {
+		return c.Route().Path
+	}
+	// Without a match the route Fiber reached last is a Use (IsMiddleware
+	// is false when it reached none; Route would then be the path).
+	if c.IsMiddleware() {
+		if path := c.Route().Path; path != "" && path != "/" {
+			return path
+		}
+	}
+	return UnmatchedRoute
 }
 
 // methods are the request methods a label names; any other is _OTHER

@@ -284,3 +284,100 @@ func TestMethodLabel(t *testing.T) {
 		}
 	}
 }
+
+// A middleware mounted with Use that answers before any route (an auth
+// gate's 401, a tracking pixel's 200) is labelled by its prefix; only a
+// middleware at the root, or a request that reached no route, is
+// UnmatchedRoute.
+func TestMiddlewareUseRoutes(t *testing.T) {
+	recorder := recordSpans(t)
+	var logs bytes.Buffer
+	h := NewHTTP(HTTPOptions{Logger: slog.New(NewLogHandler(&logs, LogOptions{Service: "test"}))})
+	app := fiber.New()
+	app.Use(h.Middleware())
+	// A root middleware that answers a preflight itself.
+	app.Use(func(c fiber.Ctx) error {
+		if c.Method() == fiber.MethodOptions {
+			return c.SendStatus(fiber.StatusNoContent)
+		}
+		return c.Next()
+	})
+	app.Use("/t/o", func(c fiber.Ctx) error { return c.SendString("pixel") })
+	api := app.Group("/v1")
+	api.Use(func(c fiber.Ctx) error {
+		if c.Get(fiber.HeaderAuthorization) == "" {
+			return c.SendStatus(fiber.StatusUnauthorized)
+		}
+		return c.Next()
+	})
+	api.Get("/users/:id", func(c fiber.Ctx) error { return c.SendString("user") })
+
+	for _, tc := range []struct {
+		method, target string
+		auth           bool
+		route          string
+		status         float64
+	}{
+		{"GET", "/v1/users/42", false, "/v1", 401},
+		{"GET", "/t/o/abc123", false, "/t/o", 200},
+		{"GET", "/v1/users/42", true, "/v1/users/:id", 200},
+		{"OPTIONS", "/v1/users/42", false, UnmatchedRoute, 204},
+		{"GET", "/nowhere", false, UnmatchedRoute, 404},
+	} {
+		logs.Reset()
+		headers := map[string]string{}
+		if tc.auth {
+			headers[fiber.HeaderAuthorization] = "Bearer x"
+		}
+		resp, _ := do(t, app, tc.method, tc.target, headers)
+		got := lines(t, &logs)
+		if resp.StatusCode != int(tc.status) || len(got) != 1 || got[0]["route"] != tc.route || got[0]["status"] != tc.status {
+			t.Errorf("%s %s: status %d, lines %v; want route %q", tc.method, tc.target, resp.StatusCode, got, tc.route)
+		}
+	}
+
+	spans := recorder.Ended()
+	if len(spans) != 5 {
+		t.Fatalf("%d spans", len(spans))
+	}
+	for i, want := range []struct{ name, route string }{
+		{"GET /v1", "/v1"}, {"GET /t/o", "/t/o"}, {"GET /v1/users/:id", "/v1/users/:id"}, {"OPTIONS", ""}, {"GET", ""},
+	} {
+		route := ""
+		for _, kv := range spans[i].Attributes() {
+			if kv.Key == "http.route" {
+				route = kv.Value.AsString()
+			}
+		}
+		if spans[i].Name() != want.name || route != want.route {
+			t.Errorf("span %d: %q http.route %q, want %+v", i, spans[i].Name(), route, want)
+		}
+	}
+	for _, want := range []string{
+		`http_server_request_duration_seconds_count{method="GET",route="/v1",status_code="401"} 1`,
+		`http_server_request_duration_seconds_count{method="GET",route="/t/o",status_code="200"} 1`,
+	} {
+		if !strings.Contains(h.Prometheus(), want) {
+			t.Errorf("missing %q in\n%s", want, h.Prometheus())
+		}
+	}
+}
+
+// Skip matches a path whatever its case and a trailing slash, as Fiber's
+// default routing does.
+func TestMiddlewareSkipIgnoresCaseAndTrailingSlash(t *testing.T) {
+	app, h, logs := testApp(t, HTTPOptions{Skip: []string{"/healthz", "/V1/Metrics/"}})
+	app.Get("/v1/metrics", func(c fiber.Ctx) error { return c.SendString("m") })
+	for _, target := range []string{"/healthz", "/healthz/", "/HealthZ", "/v1/metrics", "/V1/METRICS/"} {
+		resp, _ := do(t, app, "GET", target, nil)
+		if resp.StatusCode >= 300 {
+			t.Errorf("%s: status %d", target, resp.StatusCode)
+		}
+	}
+	if got := lines(t, logs); len(got) != 0 {
+		t.Fatalf("skipped paths were logged: %v", got)
+	}
+	if strings.Contains(h.Prometheus(), "_count{") {
+		t.Fatalf("skipped paths were measured:\n%s", h.Prometheus())
+	}
+}

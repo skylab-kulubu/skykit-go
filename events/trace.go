@@ -65,8 +65,9 @@ func withTraceParent(body []byte, traceparent string) []byte {
 // withTraceHeader is msg's headers with ctx's span as traceparent, when ctx
 // has a valid span and the headers carry no traceparent: the CloudEvents
 // header (cloudEvents_traceparent) for a binary-mode CloudEvent, else the
-// plain traceparent header (W3C Trace Context's AMQP draft). The caller's
-// table is not changed.
+// plain traceparent header (W3C Trace Context's AMQP draft), which its
+// reader takes with TraceParentFromHeaders. The caller's table is not
+// changed.
 func withTraceHeader(ctx context.Context, headers amqp.Table) amqp.Table {
 	traceparent := traceParentOf(ctx)
 	if traceparent == "" {
@@ -87,11 +88,44 @@ func withTraceHeader(ctx context.Context, headers amqp.Table) amqp.Table {
 	return out
 }
 
-// startProcess starts the consumer span of an event's handling: a child of
-// the event's traceparent, a root without one.
-// event.Queue is the queue it came from, routingKey the key it was
-// published with.
-func startProcess(ctx context.Context, event Event, routingKey string) (context.Context, trace.Span) {
+// TraceParentFromHeaders is the traceparent a message's AMQP headers carry,
+// for a service that reads a queue with a loop of its own (StartProcess):
+// a binary-mode CloudEvent's cloudEvents_traceparent (or
+// cloudEvents:traceparent), else the plain traceparent header
+// MessagePublisher writes. Empty without one, or for a value that is not a
+// valid traceparent.
+func TraceParentFromHeaders(headers map[string]any) string {
+	for _, name := range []string{binaryPrefix + "traceparent", binaryPrefixColon + "traceparent", "traceparent"} {
+		var value string
+		switch v := headers[name].(type) {
+		case string:
+			value = v
+		case []byte:
+			value = string(v)
+		default:
+			continue
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return ""
+		}
+		return traceParent(raw)
+	}
+	return ""
+}
+
+// StartProcess starts the consumer span of a message's handling, as the
+// Consumer does for each event: named "process <queue>", a child of
+// event.TraceParent, a root without one. The returned context carries the
+// span: the work, its log lines and what it publishes continue the trace.
+// The caller ends the span.
+//
+// It is for a service that reads a queue with a loop of its own (Dial):
+// event.Queue is the queue, event.ID the message's id, event.TraceParent
+// from TraceParentFromHeaders, routingKey the key it was published with
+// (may be empty). The cloudevents.* attributes are set only for a
+// CloudEvent (event.Source not empty).
+func StartProcess(ctx context.Context, event Event, routingKey string) (context.Context, trace.Span) {
 	if event.TraceParent != "" {
 		ctx = traceContext.Extract(ctx, propagation.MapCarrier{"traceparent": event.TraceParent})
 	}
@@ -100,10 +134,15 @@ func startProcess(ctx context.Context, event Event, routingKey string) (context.
 		attribute.String("messaging.operation.type", "process"),
 		attribute.String("messaging.operation.name", "process"),
 		attribute.String("messaging.destination.name", event.Queue),
-		attribute.String("messaging.message.id", event.ID),
-		attribute.String("cloudevents.event_id", event.ID),
-		attribute.String("cloudevents.event_source", event.Source),
-		attribute.String("cloudevents.event_type", event.Type),
+	}
+	if event.ID != "" {
+		attrs = append(attrs, attribute.String("messaging.message.id", event.ID))
+	}
+	if event.Source != "" {
+		attrs = append(attrs,
+			attribute.String("cloudevents.event_id", event.ID),
+			attribute.String("cloudevents.event_source", event.Source),
+			attribute.String("cloudevents.event_type", event.Type))
 	}
 	if routingKey != "" {
 		attrs = append(attrs, attribute.String("messaging.rabbitmq.destination.routing_key", routingKey))

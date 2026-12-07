@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"runtime"
 	"strings"
@@ -78,9 +79,9 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 		Type: d.Type, AppID: d.AppId, Headers: d.Headers, RoutingKey: routingKey,
 	})
 	if err != nil {
-		c.logf(`{"event":"events_dead_lettered","level":"warn","queue":%q,"reason":%q,"error":%q}`, s.Queue, ReasonInvalidEnvelope, c.errorText(err))
+		c.log.line(ctx, slog.LevelWarn, "events_dead_lettered", slog.String("queue", s.Queue), slog.String("reason", ReasonInvalidEnvelope), slog.String("error", c.errorText(err)))
 		if err := d.Reject(false); err != nil {
-			c.ackFailed(s, err)
+			c.ackFailed(ctx, s, err)
 			return
 		}
 		c.metrics.deadLettered(s.Queue, ReasonInvalidEnvelope)
@@ -89,11 +90,11 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 	event.Queue, event.Redelivered = s.Queue, d.Redelivered
 	// The handler runs in the consumer span, a child of the publisher's
 	// traceparent: what it calls and publishes continues the trace.
-	ctx, span := startProcess(ctx, event, routingKey)
+	ctx, span := StartProcess(ctx, event, routingKey)
 	defer span.End()
 	if event.Legacy {
 		c.metrics.legacy(s.Queue)
-		c.logf(`{"event":"events_legacy_envelope","queue":%q,"type":%q,"id":%q}`, s.Queue, event.Type, event.ID)
+		c.log.line(ctx, slog.LevelInfo, "events_legacy_envelope", eventAttrs(s, event)...)
 	}
 
 	for attempt := 0; ; attempt++ {
@@ -109,13 +110,12 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 			if err := d.Ack(false); err != nil {
 				// The work is committed; the broker delivers it again
 				// and the record makes that a duplicate.
-				c.ackFailed(s, err)
+				c.ackFailed(ctx, s, err)
 				return
 			}
 			c.metrics.consumed(s.Queue, outcome)
 			span.SetAttributes(attribute.String("skylab.events.outcome", outcome))
-			c.logf(`{"event":"events_handled","queue":%q,"type":%q,"id":%q,"outcome":%q%s}`,
-				s.Queue, event.Type, event.ID, outcome, traceField(event))
+			c.log.line(ctx, slog.LevelInfo, "events_handled", append(eventAttrs(s, event), slog.String("outcome", outcome))...)
 			return
 		}
 		if ctx.Err() != nil {
@@ -139,10 +139,11 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 			}
 		}
 		if reason != "" {
-			c.logf(`{"event":"events_dead_lettered","level":"warn","queue":%q,"type":%q,"id":%q,"reason":%q,"attempts":%d,"delayed_retries":%d,"error":%q%s}`,
-				s.Queue, event.Type, event.ID, reason, attempt+1, retriesOf(d, c.retryExchange), c.errorText(err), traceField(event))
+			c.log.line(ctx, slog.LevelWarn, "events_dead_lettered", append(eventAttrs(s, event),
+				slog.String("reason", reason), slog.Int("attempts", attempt+1), slog.Int("delayed_retries", retriesOf(d, c.retryExchange)),
+				slog.String("error", c.errorText(err)))...)
 			if err := d.Nack(false, false); err != nil {
-				c.ackFailed(s, err)
+				c.ackFailed(ctx, s, err)
 				return
 			}
 			c.metrics.deadLettered(s.Queue, reason)
@@ -152,8 +153,8 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 		}
 		c.metrics.retried(s.Queue)
 		span.AddEvent("retry", trace.WithAttributes(attribute.Int("skylab.events.attempt", attempt+1)))
-		c.logf(`{"event":"events_retry","level":"warn","queue":%q,"type":%q,"id":%q,"attempt":%d,"error":%q%s}`,
-			s.Queue, event.Type, event.ID, attempt+1, c.errorText(err), traceField(event))
+		c.log.line(ctx, slog.LevelWarn, "events_retry", append(eventAttrs(s, event),
+			slog.Int("attempt", attempt+1), slog.String("error", c.errorText(err)))...)
 		if !sleep(ctx, c.retryDelays[attempt]) {
 			return
 		}
@@ -177,30 +178,27 @@ func (c *Consumer) retryLater(ctx context.Context, s *subscription, d amqp.Deliv
 		if ctx.Err() != nil {
 			return "", true
 		}
-		c.logf(`{"event":"events_retry_unavailable","level":"warn","queue":%q,"type":%q,"id":%q,"wait_queue":%q,"error":%q%s}`,
-			s.Queue, event.Type, event.ID, waitQueue, c.redact(err), traceField(event))
+		c.log.line(ctx, slog.LevelWarn, "events_retry_unavailable", append(eventAttrs(s, event),
+			slog.String("wait_queue", waitQueue), slog.String("error", c.redact(err)))...)
 		return ReasonRetryUnavailable, false
 	}
 	if err := d.Ack(false); err != nil {
 		// The copy waits; the broker delivers d again and whichever
 		// comes second is a duplicate.
-		c.ackFailed(s, err)
+		c.ackFailed(ctx, s, err)
 		return "", true
 	}
 	c.metrics.delayed(s.Queue, WaitName(wait))
-	c.logf(`{"event":"events_retry_delayed","level":"warn","queue":%q,"type":%q,"id":%q,"delayed_retry":%d,"of":%d,"wait":%q,"error":%q%s}`,
-		s.Queue, event.Type, event.ID, retries+1, len(c.retryWaits), WaitName(wait), c.errorText(cause), traceField(event))
+	c.log.line(ctx, slog.LevelWarn, "events_retry_delayed", append(eventAttrs(s, event),
+		slog.Int("delayed_retry", retries+1), slog.Int("of", len(c.retryWaits)), slog.String("wait", WaitName(wait)),
+		slog.String("error", c.errorText(cause)))...)
 	return "", true
 }
 
-// traceField is a log line's trace_id member, empty when the event has no
-// traceparent. Only the trace id: the parent id names the publisher's span,
-// which the consumer's lines do not need.
-func traceField(event Event) string {
-	if id := event.TraceID(); id != "" {
-		return `,"trace_id":"` + id + `"`
-	}
-	return ""
+// eventAttrs are the members every line about an event has: its queue, type
+// and id. The trace's ids come from the consumer span (lineLogger.line).
+func eventAttrs(s *subscription, event Event) []slog.Attr {
+	return []slog.Attr{slog.String("queue", s.Queue), slog.String("type", event.Type), slog.String("id", event.ID)}
 }
 
 // attempt runs the handler once in the record's transaction; a panic rolls
@@ -240,8 +238,8 @@ func AfterCommit(ctx context.Context, fn func()) {
 	fn()
 }
 
-func (c *Consumer) ackFailed(s *subscription, err error) {
-	c.logf(`{"event":"events_settle_failed","level":"warn","queue":%q,"error":%q}`, s.Queue, c.redact(err))
+func (c *Consumer) ackFailed(ctx context.Context, s *subscription, err error) {
+	c.log.line(ctx, slog.LevelWarn, "events_settle_failed", slog.String("queue", s.Queue), slog.String("error", c.redact(err)))
 }
 
 var (

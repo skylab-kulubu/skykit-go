@@ -186,3 +186,66 @@ func TestWithTraceHeader(t *testing.T) {
 		t.Fatalf("decoded %+v, %v", decoded, err)
 	}
 }
+
+// StartProcess is the consumer span for a service's own queue loop: the
+// message's traceparent (TraceParentFromHeaders) is its parent; a message
+// that is not a CloudEvent gets no cloudevents attributes.
+func TestStartProcess(t *testing.T) {
+	recorder := recordSpans(t)
+	headers := amqp.Table{"traceparent": testTraceParent}
+	ctx, span := StartProcess(context.Background(), Event{Queue: "skymail.exchange", ID: "m1", Type: "send", TraceParent: TraceParentFromHeaders(headers)}, "skymail.exchange.send")
+	span.End()
+	if got := trace.SpanContextFromContext(ctx); got.TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" || !got.Equal(span.SpanContext()) {
+		t.Fatalf("context span %v", got)
+	}
+	spans := recorder.Ended()
+	if len(spans) != 1 || spans[0].Name() != "process skymail.exchange" || spans[0].SpanKind() != trace.SpanKindConsumer ||
+		spans[0].Parent().SpanID().String() != "00f067aa0ba902b7" || !spans[0].Parent().IsRemote() {
+		t.Fatalf("spans %v", spans)
+	}
+	attrs := map[string]string{}
+	for _, kv := range spans[0].Attributes() {
+		attrs[string(kv.Key)] = kv.Value.String()
+	}
+	if attrs["messaging.destination.name"] != "skymail.exchange" || attrs["messaging.message.id"] != "m1" ||
+		attrs["messaging.rabbitmq.destination.routing_key"] != "skymail.exchange.send" {
+		t.Fatalf("attributes %v", attrs)
+	}
+	for key := range attrs {
+		if strings.HasPrefix(key, "cloudevents.") {
+			t.Fatalf("a message that is not a CloudEvent has %s: %v", key, attrs)
+		}
+	}
+}
+
+// TraceParentFromHeaders reads what MessagePublisher (withTraceHeader)
+// writes: the plain header, or the CloudEvents one of a binary-mode event;
+// an invalid value is none.
+func TestTraceParentFromHeaders(t *testing.T) {
+	recordSpans(t)
+	ctx, span := otel.Tracer("test").Start(context.Background(), "work")
+	defer span.End()
+	want := "00-" + span.SpanContext().TraceID().String() + "-" + span.SpanContext().SpanID().String() + "-01"
+	if got := TraceParentFromHeaders(withTraceHeader(ctx, nil)); got != want {
+		t.Fatalf("plain: %q, want %q", got, want)
+	}
+	if got := TraceParentFromHeaders(withTraceHeader(ctx, binaryHeaders(nil))); got != want {
+		t.Fatalf("binary: %q, want %q", got, want)
+	}
+	for headers, want := range map[string]struct {
+		table amqp.Table
+		want  string
+	}{
+		"colon":            {amqp.Table{"cloudEvents:traceparent": testTraceParent}, testTraceParent},
+		"bytes":            {amqp.Table{"traceparent": []byte(testTraceParent)}, testTraceParent},
+		"cloudevents wins": {amqp.Table{"cloudEvents_traceparent": testTraceParent, "traceparent": "00-11111111111111111111111111111111-2222222222222222-01"}, testTraceParent},
+		"invalid":          {amqp.Table{"traceparent": "00-00000000000000000000000000000000-00f067aa0ba902b7-01"}, ""},
+		"not a string":     {amqp.Table{"traceparent": int32(7)}, ""},
+		"none":             {amqp.Table{}, ""},
+		"nil":              {nil, ""},
+	} {
+		if got := TraceParentFromHeaders(want.table); got != want.want {
+			t.Errorf("%s: %q, want %q", headers, got, want.want)
+		}
+	}
+}

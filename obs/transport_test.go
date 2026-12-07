@@ -141,3 +141,39 @@ func TestTransportUnderAFiberContext(t *testing.T) {
 type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A tracestate the trace came with (from a caller outside, through the
+// middleware) is not sent on: Transport's requests may go to a third party
+// (Graph), and none of the services writes a tracestate of its own.
+func TestTransportSendsNoTraceState(t *testing.T) {
+	recordSpans(t)
+	var got http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: Transport(nil)}
+
+	state, err := trace.ParseTraceState("vendor=someone@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: trace.FlagsSampled, TraceState: state, Remote: true,
+	})
+	ctx, span := otel.Tracer("test").Start(trace.ContextWithRemoteSpanContext(context.Background(), remote), "handler")
+	defer span.End()
+	if span.SpanContext().TraceState().Len() == 0 {
+		t.Fatal("the test's span did not inherit the tracestate")
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	req.Header.Set("tracestate", "other=1")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got.Get("traceparent") == "" || len(got.Values("tracestate")) != 0 {
+		t.Fatalf("headers sent: %v", got)
+	}
+}

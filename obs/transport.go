@@ -14,7 +14,6 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -25,8 +24,10 @@ import (
 //     by the method; its attributes are the method, the server's name and
 //     port, the scheme and the status, never the path or the query, which
 //     may carry an address or a token;
-//   - traceparent (and tracestate) of that span, replacing any the request
-//     had;
+//   - traceparent of that span, replacing any the request had; never a
+//     tracestate (the request's own is removed too): the trace's may have
+//     come from a caller outside, the request may go to a third party
+//     (Graph), and no service of ours writes a tracestate to carry;
 //   - X-Request-Id from the context (RequestID) when the request has none.
 //
 // The request is not changed: its clone goes to base. The span ends when
@@ -58,7 +59,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	out := req.Clone(ctx)
 	out.Header.Del("traceparent")
 	out.Header.Del("tracestate")
-	traceContext.Inject(ctx, propagation.HeaderCarrier(out.Header))
+	if traceparent := TraceParent(ctx); traceparent != "" {
+		out.Header.Set("traceparent", traceparent)
+	}
 	if out.Header.Get(RequestIDHeader) == "" {
 		if id := RequestID(req.Context()); id != "" {
 			out.Header.Set(RequestIDHeader, id)

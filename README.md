@@ -4,7 +4,7 @@ SKY LAB'ın Go servislerinin (core-backend, skymail-backend, skynotify-backend) 
 
 Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/`) [skylab-kulubu/e-skylab](https://github.com/skylab-kulubu/e-skylab) deposundadır.
 
-> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.5.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `events` (the RabbitMQ consumer of Integration events, the confirmed publisher, delayed retries, TLS, the `skylab_events_*` families, W3C Trace Context through CloudEvents' `traceparent`), `obs` (OpenTelemetry tracing from the standard `OTEL_*` variables, exporter off without an endpoint; JSON `log/slog` lines with `request_id`, `trace_id`, `span_id`; the `X-Request-Id` rule; a Fiber v3 middleware with the access line and `http_server_request_duration_seconds`; an outgoing `http.RoundTripper`; Go runtime and process metrics), `testkit/postgres` and `testkit/rabbitmq` (a disposable PostgreSQL and RabbitMQ for tests). `v0.x`: the API may still change between minor versions. MIT licensed.
+> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.5.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `events` (the RabbitMQ consumer of Integration events, the confirmed publisher, delayed retries, TLS, the `skylab_events_*` families, W3C Trace Context through CloudEvents' `traceparent`), `obs` (OpenTelemetry tracing from the standard `OTEL_*` variables, exporter off without an endpoint; JSON `log/slog` lines with `request_id`, `trace_id`, `span_id`; the `X-Request-Id` rule; a Fiber v3 middleware with the access line and `http_server_request_duration_seconds`; an outgoing `http.RoundTripper`; Go runtime and process metrics; its own module `obs/zerologobs`, the same lines from zerolog), `testkit/postgres` and `testkit/rabbitmq` (a disposable PostgreSQL and RabbitMQ for tests). `v0.x`: the API may still change between minor versions. MIT licensed.
 
 ## Paketler
 
@@ -14,7 +14,7 @@ Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/
 | [`health`](health) | Hazırlık (`Readiness`): görev kapanmıyor ve kendi veritabanı cevap veriyor mu; tek ping'i bütün çağıranlar paylaşır, cevap 1 sn yeniden kullanılır, kapanışta `Drain`. `skylab_readiness_database_failures_total`. | core, skymail, skynotify `internal/health` |
 | [`outboxmetrics`](outboxmetrics) | Giden kutularının ortak ölçüleri: `skylab_outbox_pending`, `_oldest_pending_seconds`, `_given_up_total`, `_read_errors_total`, `_last_read_timestamp_seconds`. Vazgeçme sayacı (`Counters`), veritabanından okunan birikim (`Gauges`), tablo başına tek sorgu (`Query`, `PostgresReader`). İsteğe bağlı `kind` etiketi. | core `internal/outbox`; skymail `internal/notices/metrics.go` |
 | [`events`](events) | RabbitMQ olay altyapısı (ADR-0071): tüketici (servisin açtığı kuyrukları okur, olayı kaynağı ve kimliğiyle `consumed_events`'e işleyicinin işlemiyle aynı veritabanı işleminde yazar; tekrar teslim ikinci etki yapmaz), CloudEvents 1.0 (yapılı ve ikili kip), süreç içi ve gecikmeli yeniden deneme (bekleme kuyrukları, servisin yeniden deneme exchange'i), DLQ, yayıncı onaylı (publisher confirms, mandatory) ayrı yayın bağlantısı, kaynak alarmında bekletmeyen yayın, TLS (`RABBITMQ_TLS`, `RABBITMQ_CA_CERT_FILE`; zincir ve ad doğrulaması), `consumed_events` temizliği. Ölçüler her serviste `skylab_events_*`. | core `internal/events` (taşındı), skymail `internal/events` (kopya) |
-| [`obs`](obs) | Gözlemlenebilirlik sözleşmesi (iç gözlemlenebilirlik tasarımı §2): `Setup` OpenTelemetry iz sağlayıcısını `OTEL_*` ortam değişkenlerinden kurar (yalnız W3C `traceparent`, baggage yok; uç tanımlı değilse dışa aktarıcı yok, hiçbir bağlantı yok, span kimlikleri yine üretilir). `NewLogHandler` JSON log satırı (`time` UTC ms, `level` küçük harf, `msg`, `service`, bağlamdan `request_id`, `trace_id`, `span_id`); zerolog kullanan servis `IDsFrom` ile kendi kancasını yazar. `NewHTTP(...).Middleware()` Fiber v3 ara katmanı: `X-Request-Id` (yalnız `^[A-Za-z0-9._-]{1,128}$` kabul, yoksa üretilir), gelen `traceparent`, sunucu span'i, tek erişim satırı, `http_server_request_duration_seconds{method,route,status_code}` ve `http_server_active_requests`; eşleşmeyen rota `unmatched`. `Transport` giden istekte istemci span'i, `traceparent` ve `X-Request-Id`. `RuntimePrometheus` `go_*` ve `process_*` aileleri. | core `log`, skymail/skynotify zerolog ve `requestid` ara katmanı |
+| [`obs`](obs) | Gözlemlenebilirlik sözleşmesi (iç gözlemlenebilirlik tasarımı §2): `Setup` OpenTelemetry iz sağlayıcısını `OTEL_*` ortam değişkenlerinden kurar (yalnız W3C `traceparent`, baggage yok; uç tanımlı değilse dışa aktarıcı yok, hiçbir bağlantı yok, span kimlikleri yine üretilir). `NewLogHandler` JSON log satırı (`time` UTC ms, `level` küçük harf, `msg`, `service`, bağlamdan `request_id`, `trace_id`, `span_id`); zerolog kullanan servis ayrı modül `obs/zerologobs`'u kullanır (aynı alanlar; kanca `IDsFrom` ile). `NewHTTP(...).Middleware()` Fiber v3 ara katmanı: `X-Request-Id` (yalnız `^[A-Za-z0-9._-]{1,128}$` kabul, yoksa üretilir), gelen `traceparent`, sunucu span'i, tek erişim satırı, `http_server_request_duration_seconds{method,route,status_code}` ve `http_server_active_requests`; eşleşmeyen rota `unmatched`. `Transport` giden istekte istemci span'i, `traceparent` ve `X-Request-Id`. `RuntimePrometheus` `go_*` ve `process_*` aileleri. | core `log`, skymail/skynotify zerolog ve `requestid` ara katmanı |
 | [`testkit/postgres`](testkit/postgres) | Testler için tek kullanımlık PostgreSQL: testin kendi kabı (`docker run`, veri tmpfs'te, kap `-v` ile silinir) ya da ortamın gösterdiği sunucuda testin kendi veritabanı. Docker yoksa test atlanır. | core, skymail, skynotify `internal/testpostgres` |
 | [`testkit/rabbitmq`](testkit/rabbitmq) | Testler için tek kullanımlık RabbitMQ 4 (Keycloak testleriyle aynı imaj ve özet): düz AMQP ve TLS dinleyicisi (platformunki gibi iki katmanlı CA'dan sertifika), yönetici kanalı, `rabbitmqctl`, kullanıcı ekleme. Docker yoksa test atlanır. | core, skymail `internal/testrabbitmq` |
 
@@ -49,7 +49,7 @@ return problem.New("address.not_assigned", "Adresin henüz atanmadı.", fiber.St
 Hazırlık:
 
 ```go
-readiness := health.NewReadiness(pool, health.Options{Logf: log.Printf})
+readiness := health.NewReadiness(pool, health.Options{Logger: slog.Default()}) // slog yoksa Logf: log.Printf
 app.Get("/readyz", func(c fiber.Ctx) error {
 	if err := readiness.Check(c.Context()); err != nil {
 		c.Set(fiber.HeaderCacheControl, "no-store")
@@ -91,18 +91,21 @@ publishing := events.NewPublishConnection(broker)
 consumer, err := events.NewConsumer(broker, store, events.Options{
 	RetryExchange: "skymail.retry", // zorunlu
 	Publishing:    publishing,
-	Logf:          log.Printf,
+	Logger:        slog.Default(), // slog yoksa Logf: log.Printf (JSON metin)
 })
 err = consumer.Subscribe(events.Subscription{Queue: "skymail.core", Handle: handle})
 done := consumer.Run(ctx)
-cleanup := events.NewRetention(store, log.Printf)
+cleanup := events.NewRetention(store, nil)
+cleanup.SetLogger(slog.Default())
 cleanup.Run(ctx)
 // /v1/metrics: consumer.Prometheus() + cleanup.Prometheus() + publishing.Prometheus()
 ```
 
 Kendi olaylarını yayımlayan servis: `events.NewPublisher(publishing, "core.events", "core")` ve `Publish` (onay gelene kadar bekler; hata türü `events.PublishFailure`).
 
-Kendi kuyruk döngüsü olan süreç (ör. SkyMail'in Exchange işçisi): `events.Dial(broker, "ad")` tüketicinin bağlantı ayarlarıyla (SASL PLAIN, heartbeat, TLS açıksa zincir ve ad doğrulaması) bağlanır; bağlantı çağıranındır (`NotifyClose` ile kopmayı görür, bekleyip yeniden çağırır). CloudEvents olmayan mesajlar (komut, sonuç) `events.NewMessagePublisher(events.NewNamedPublishConnection(broker, "ad"), "exchange")` ve `Publish(ctx, key, amqp.Publishing)` ile aynı onaylı, mandatory yoldan gider; bağlantı koptuysa sonraki yayın yeniden bağlanır. `publishing.State()` bağlantının açık/engelli durumunu verir.
+Kendi kuyruk döngüsü olan süreç (ör. SkyMail'in Exchange işçisi): `events.Dial(broker, "ad")` tüketicinin bağlantı ayarlarıyla (SASL PLAIN, heartbeat, TLS açıksa zincir ve ad doğrulaması) bağlanır; bağlantı çağıranındır (`NotifyClose` ile kopmayı görür, bekleyip yeniden çağırır). CloudEvents olmayan mesajlar (komut, sonuç) `events.NewMessagePublisher(events.NewNamedPublishConnection(broker, "ad"), "exchange")` ve `Publish(ctx, key, amqp.Publishing)` ile aynı onaylı, mandatory yoldan gider; bağlantı koptuysa sonraki yayın yeniden bağlanır. `publishing.State()` bağlantının açık/engelli durumunu verir. Böyle bir döngü her mesajı tüketicinin span'iyle işler: `ctx, span := events.StartProcess(ctx, events.Event{Queue: q, ID: d.MessageId, Type: d.Type, TraceParent: events.TraceParentFromHeaders(d.Headers)}, d.RoutingKey)`, iş bitince `span.End()`. `TraceParentFromHeaders` `MessagePublisher`'ın yazdığı `traceparent` başlığını (ikili kip CloudEvent'te `cloudEvents_traceparent`'ı) okur.
+
+Tüketicinin, temizliğin ve hazırlığın log satırları: `Logger` (`*slog.Logger`) verilirse slog kaydı (ileti olayın adı, ör. `events_handled`; uyarılar `warn`; tüketici span'inin `trace_id` ve `span_id`'si üye), verilmezse `Logf` ile JSON metin (`{"event":"events_handled",...}`), ikisi de yoksa hiçbir şey. `slog.SetDefault(obs.NewLogHandler(...))` olan serviste `Logger: slog.Default()` verin: `Logf: log.Printf` satırı JSON log'un `msg`'ine metin olarak girer.
 
 Gözlemlenebilirlik (`obs`; sözleşme: iç gözlemlenebilirlik tasarımı §2). Servis başlarken:
 
@@ -118,6 +121,8 @@ slog.SetDefault(slog.New(obs.NewLogHandler(os.Stdout, obs.LogOptions{Service: "s
 
 httpObs := obs.NewHTTP(obs.HTTPOptions{}) // Skip: nil = /healthz, /readyz, /livez, /metrics, /v1/metrics
 app.Use(httpObs.Middleware())             // ilk ara katman, recover'dan önce
+api := app.Group("/v1")
+api.Use(auth.Authenticate)                // kimlik denetimi grupta: reddi route="/v1" olarak görünür
 keycloak := &http.Client{Transport: obs.Transport(nil)}
 // /v1/metrics: httpObs.Prometheus() + obs.RuntimePrometheus() + ...
 ```
@@ -125,7 +130,20 @@ keycloak := &http.Client{Transport: obs.Transport(nil)}
 - Ortam: `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=production`, `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` (OTLP/HTTP), `OTEL_TRACES_SAMPLER=parentbased_always_on` (varsayılan). Uç yoksa ya da `OTEL_TRACES_EXPORTER=none` ise hiçbir span süreçten çıkmaz; log'daki kimlikler ve giden `traceparent` yine çalışır, davranış değişmez.
 - İşleyicide bağlam `c.Context()` (ya da `c`): `slog.InfoContext(c.Context(), ...)` satırına `request_id`, `trace_id`, `span_id` kendiliğinden girer; giden istek `http.NewRequestWithContext(c.Context(), ...)`.
 - Ara katman işleyicinin döndürdüğü hatayı uygulamanın hata işleyicisine kendisi verir (ölçülen durum kodu istemcinin aldığıdır) ve `nil` döner.
-- zerolog: `ids := obs.IDsFrom(e.GetCtx())` ile kanca alanları yazar (`request_id`, `trace_id`, `span_id`).
+- `route`: eşleşen rotanın şablonu. Hiçbir rotaya varmadan yanıtlayan `Use` ara katmanının (grupta 401/403, `app.Use("/t/o", h.Open)` 200) isteği o `Use`'un önekiyle (`/v1`, `/t/o`) etiketlenir; o önekten geçip rota bulamayan 404 da. **Kökteki `app.Use(fn)` ara katmanının yanıtladığı istek (genel kimlik reddi, CORS ön uçuşu) `unmatched` görünür**: kimlik denetimini koruduğu gruba (`api.Use(...)`) takın, uygulamaya değil.
+- `Skip` yolları büyük/küçük harf ve sondaki `/` gözetmeden eşleşir (`/Healthz/` = `/healthz`), Fiber'in varsayılan yönlendirmesi gibi.
+- `Transport` giden isteğe `tracestate` koymaz (isteğinkini de siler): izin `tracestate`'i dışarıdaki bir çağırandan gelmiş olabilir, istek üçüncü tarafa (Graph) gidebilir; servislerimizin hiçbiri kendi `tracestate`'ini yazmaz.
+- Erişim satırı `HTTPOptions.Logger`'a, o yoksa `slog.Default()`'a yazılır. **zerolog kullanan serviste (SkyMail, SkyNotify) `HTTPOptions.Logger` verilmez ve `slog.SetDefault(...)` yapılmazsa erişim satırı Go'nun varsayılan düz metniyle çıkar** (`2026/12/07 10:00:00 INFO http request method=GET ...`), JSON değil: ya `slog.SetDefault(slog.New(obs.NewLogHandler(os.Stdout, ...)))` ya da `HTTPOptions{Logger: slog.New(obs.NewLogHandler(os.Stdout, ...))}`. İkisi de zerologobs'un satırlarıyla aynı alanları yazar.
+- zerolog: ayrı modül `github.com/skylab-kulubu/skykit-go/obs/zerologobs` (slog servislerine zerolog bağımlılığı gelmesin diye; etiketi `obs/zerologobs/vX.Y.Z`):
+
+  ```go
+  import "github.com/skylab-kulubu/skykit-go/obs/zerologobs" // go get github.com/skylab-kulubu/skykit-go/obs/zerologobs@v0.5.0
+
+  log.Logger = zerologobs.New(os.Stdout, "skymail-backend") // time UTC ms, level küçük harf, msg, service; Hook
+  log.Info().Ctx(c.Context()).Msg("adres atandı")          // request_id, trace_id, span_id bağlamdan
+  ```
+
+  `New` `zerologobs.Configure()`'ı çağırır: zerolog'un süreç geneli ayarları (`MessageFieldName = "msg"`, zaman biçimi RFC 3339 UTC ms, `trace` → `debug`, `fatal`/`panic` → `error`). Kendi logger'ını kuran servis `Configure()` ve `.Hook(zerologobs.Hook{})` kullanır; kimlik alanlarını kendisi yazmaz (iki kez çıkar).
 - Olaylar: `events.Publisher.Publish(ctx, …)` gövdede `traceparent` yoksa bağlamdaki span'i yazar (giden kutusu satırınınki korunur); `MessagePublisher` başlığa yazar; tüketici işleyiciyi olayın `traceparent`'ının çocuğu olan `process <kuyruk>` span'inde çalıştırır. Kayıttan devam eden iş: `obs.ContextWithTraceParent(ctx, tp)`, kayda yazmak için `obs.TraceParent(ctx)`.
 
 Test veritabanı ve broker'ı:

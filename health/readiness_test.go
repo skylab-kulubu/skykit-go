@@ -5,8 +5,11 @@
 package health_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -174,6 +177,65 @@ func TestReadinessLogsTransitionsOnly(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("log lines=%q, want one when it failed and one when it came back", lines)
 	}
+}
+
+// With Options.Logger the transitions are slog records with the check's
+// context: warn with the error when the database stops answering, info when
+// it is back; Logf writes nothing then.
+func TestReadinessLogger(t *testing.T) {
+	t.Parallel()
+	db := &fakeDatabase{}
+	c := newClock()
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	var contexts []context.Context
+	handler := contextRecorder{slog.NewJSONHandler(&buf, nil), &mu, &contexts}
+	r := health.NewReadiness(db, health.Options{Now: c.Now, Logger: slog.New(handler), Logf: func(format string, _ ...any) {
+		t.Errorf("Logf called with Logger set: %s", format)
+	}})
+	type key struct{}
+	ctx := context.WithValue(context.Background(), key{}, "request")
+	db.set(errors.New("down"))
+	_ = r.Check(ctx)
+	c.advance(health.DefaultMaxAge)
+	db.set(nil)
+	_ = r.Check(ctx)
+
+	mu.Lock()
+	defer mu.Unlock()
+	var got []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("not a JSON line: %q", line)
+		}
+		got = append(got, m)
+	}
+	if len(got) != 2 || got[0]["level"] != "WARN" || got[0]["error"] != "health: database: down" || got[1]["level"] != "INFO" || got[1]["error"] != nil {
+		t.Fatalf("lines %v", got)
+	}
+	if !strings.Contains(got[0]["msg"].(string), "not ready") || !strings.Contains(got[1]["msg"].(string), "ready again") {
+		t.Fatalf("messages %v", got)
+	}
+	for _, logged := range contexts {
+		if logged.Value(key{}) != "request" {
+			t.Fatal("a line was not logged with the check's context")
+		}
+	}
+}
+
+// contextRecorder keeps the context of every record and writes it under mu.
+type contextRecorder struct {
+	slog.Handler
+	mu       *sync.Mutex
+	contexts *[]context.Context
+}
+
+func (h contextRecorder) Handle(ctx context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	*h.contexts = append(*h.contexts, ctx)
+	return h.Handler.Handle(ctx, r)
 }
 
 // Without a database (tests, tools) readiness answers from draining alone.

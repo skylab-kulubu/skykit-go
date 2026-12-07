@@ -20,6 +20,15 @@
 // leaves the process and nothing connects anywhere; the ids still reach the
 // log lines and traceparent the next service.
 //
-// A service that logs with zerolog reads the ids with IDsFrom in a hook of
-// its own; this module does not depend on zerolog.
+// A request a middleware mounted with app.Use at the root answers itself (a
+// global auth gate's 401, a CORS preflight) is UnmatchedRoute: mount an auth
+// gate on the group it guards, whose prefix then labels what it refuses.
+//
+// The access line goes to HTTPOptions.Logger, else slog.Default(): a
+// service that logs with zerolog and sets neither gets Go's default text
+// line, not JSON.
+//
+// A service that logs with zerolog uses the module
+// github.com/skylab-kulubu/skykit-go/obs/zerologobs (the same members, from
+// the same IDsFrom); this module does not depend on zerolog.
 package obs
