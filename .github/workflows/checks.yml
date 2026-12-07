@@ -10,6 +10,8 @@ name: Checks
 #   module's own dependencies are checked at the versions go.mod requires.
 # - test: go test -race on go.mod's toolchain and on the newest, each test
 #   database in a container of its own (testkit/postgres); no test may skip.
+# obs/zerologobs is a module of its own (so the slog services do not get
+# zerolog): every job runs on it too, in the same step as the root module.
 # One required check: gate.
 on:
   pull_request:
@@ -34,16 +36,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # go.mod's toolchain line (go1.27.4), the Go the services' images build
       # with; its `go 1.27.0` line is only the minimum.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: |
             go.sum
             tools/go.sum
+            obs/zerologobs/go.sum
 
       - name: gofmt
         run: |
@@ -61,29 +64,37 @@ jobs:
         run: |
           go mod tidy -diff
           (cd tools && go mod tidy -diff)
+          (cd obs/zerologobs && go mod tidy -diff)
 
       - name: go vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          (cd obs/zerologobs && go vet ./...)
 
       - name: staticcheck
-        run: go tool -modfile=tools/go.mod staticcheck ./...
+        run: |
+          go tool -modfile=tools/go.mod staticcheck ./...
+          (cd obs/zerologobs && go tool -modfile=../../tools/go.mod staticcheck ./...)
 
   vulncheck:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           check-latest: true
           cache-dependency-path: |
             go.sum
             tools/go.sum
+            obs/zerologobs/go.sum
 
       - name: govulncheck
-        run: go tool -modfile=tools/go.mod govulncheck ./...
+        run: |
+          go tool -modfile=tools/go.mod govulncheck ./...
+          (cd obs/zerologobs && go tool -modfile=../../tools/go.mod govulncheck ./...)
 
   test:
     name: test (go ${{ matrix.go == 'go.mod' && 'from go.mod' || matrix.go }})
@@ -103,17 +114,22 @@ jobs:
             nohup docker pull --quiet "$image" >/dev/null 2>&1 &
           done
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ matrix.go == 'go.mod' && 'go.mod' || '' }}
           go-version: ${{ matrix.go != 'go.mod' && matrix.go || '' }}
           check-latest: ${{ matrix.go != 'go.mod' }}
+          cache-dependency-path: |
+            go.sum
+            obs/zerologobs/go.sum
 
       - name: go test -race
         shell: bash
-        run: go test -race -count=1 -timeout 10m -v ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+        run: |
+          go test -race -count=1 -timeout 10m -v ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+          (cd obs/zerologobs && go test -race -count=1 -timeout 5m -v ./...) 2>&1 | tee -a "$RUNNER_TEMP/test.log"
 
       # A test that cannot reach Docker skips itself and the run stays green,
       # which would mean the database tests did not run. Fail on any skip.
