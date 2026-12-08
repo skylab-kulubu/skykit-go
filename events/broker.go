@@ -66,7 +66,7 @@ const (
 
 // Broker is how a service reaches RabbitMQ. Password is never printed.
 //
-// TLS to the broker (ADR-0071's 2026-12-04 addendum): the broker's
+// TLS to the broker (ADR-0071): the broker's
 // certificate comes from the platform's internal CA and names the broker by
 // Host. With TLS on, every connection (the consumer's and the publishing
 // one) is AMQP over TLS and verifies the broker's chain against CACertFile

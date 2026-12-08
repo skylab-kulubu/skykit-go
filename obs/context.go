@@ -13,8 +13,8 @@ import (
 // response.
 const RequestIDHeader = "X-Request-Id"
 
-// requestIDFormat is a request id the service accepts from a caller (the
-// contract's §2.2): anything else could put a line break or markup in a log
+// requestIDFormat is a request id the service accepts from a caller:
+// anything else could put a line break or markup in a log
 // line, so it gives way to a new one.
 var requestIDFormat = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
@@ -52,8 +52,8 @@ func RequestID(ctx context.Context) string {
 	return id
 }
 
-// IDs are the ids a log line carries to tie it to its request and its trace
-// (the contract's §2.1): empty when the context has none.
+// IDs are the ids a log line carries to tie it to its request and its trace:
+// empty when the context has none.
 type IDs struct {
 	// RequestID is the X-Request-Id.
 	RequestID string
@@ -109,7 +109,7 @@ func withCurrentSpan(ctx context.Context) context.Context {
 	return ctx
 }
 
-// traceContext is the only propagator (the contract's §2.3): W3C
+// traceContext is the only propagator: W3C
 // traceparent and tracestate, no baggage. The middleware, the transport and
 // the events package use it directly, so they carry traceparent even in a
 // process that never called Setup.

@@ -17,8 +17,8 @@ import (
 	"github.com/skylab-kulubu/skykit-go/testkit/rabbitmq"
 )
 
-// The service user of the broker tests, core's, with ADR-0071's
-// permissions: no configure, write on the retry exchange (the delayed
+// The service user of the broker tests, core's, with the permissions a
+// service's user has on the platform's broker (ADR-0071): no configure, write on the retry exchange (the delayed
 // retries' copies) and core.events (core's own events, ops' users.json)
 // alone, read of core's own queues only (any core. queue: the tests' queues
 // have names of their own).
@@ -288,7 +288,7 @@ func TestBroker(t *testing.T) {
 		waitFor(t, c, fmt.Sprintf(`skylab_events_consumed_total{queue=%q,outcome="processed"} 1`, queue))
 	})
 
-	// TLS (ADR-0071's 2026-12-04 addendum): the consumer and its publishing
+	// TLS (ADR-0071): the consumer and its publishing
 	// connection both go over TLS, verify the broker's chain against the CA
 	// file and its name against the host, and the broker sees them so. As in
 	// production the CA file holds the root alone, the broker presents its
@@ -639,7 +639,7 @@ func waitAlarm(t *testing.T, broker *rabbitmq.Broker, on bool) {
 	}
 }
 
-// declare sets up a consumer queue as ops' topology does (SPEC §2.4), bound
+// declare sets up a consumer queue as ops' RabbitMQ topology does, bound
 // to test.events by its own name, its DLQ and its wait queues: one per
 // testWaits, with that TTL, bound to the retry exchange by its name, and
 // dead-lettering back to the queue through the retry exchange by the queue's
@@ -749,7 +749,7 @@ func cloudEvent(id string) []byte {
 		`"dataschema":"urn:skylab:schema:forms.response.created:1","data":{"formId":"f","responseId":"` + id + `"}}`)
 }
 
-// publish sends as a SKY LAB publisher does (SPEC §2.6): persistent, the
+// publish sends as a SKY LAB publisher does: persistent, the
 // CloudEvents content type, the event id as message-id, with confirms.
 func publish(t *testing.T, broker *rabbitmq.Broker, key, id string, body []byte) {
 	t.Helper()

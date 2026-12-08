@@ -36,8 +36,8 @@ func (c Config) serviceName() string {
 	return c.ServiceName
 }
 
-// Setup installs the process's global TracerProvider and propagator (the
-// contract's §2.3) and returns the function that flushes and stops them at
+// Setup installs the process's global TracerProvider and propagator and
+// returns the function that flushes and stops them at
 // shutdown.
 //
 // The propagator is W3C Trace Context alone (traceparent, tracestate): no

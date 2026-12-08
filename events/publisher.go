@@ -9,7 +9,7 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-// The publisher of a service's own events (ADR-0071's 2026-12-04 addenda;
+// The publisher of a service's own events (ADR-0071;
 // core-backend docs/core-events.md): they go out on the service's exchange
 // (core.events) from its outbox, one at a time, each confirmed by the broker
 // before its outbox row goes, on a confirm channel of the service's

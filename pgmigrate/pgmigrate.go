@@ -12,8 +12,8 @@
 //
 // A database whose version is newer than every migration the build embeds
 // is a rollback: the previous build starting on the schema a release with a
-// migration left behind. Migrations are expand-contract (ADR-0103, decision
-// 7), so the older code works on the newer schema; Run applies nothing,
+// migration left behind. Migrations are expand-contract (ADR-0103), so
+// the older code works on the newer schema; Run applies nothing,
 // changes nothing and reports it (Result.Ahead) for the service to log. A
 // dirty version, or a version below the newest embedded one that the build
 // does not have, still stops startup: it needs a person. So does a build

@@ -39,7 +39,8 @@ func created(t *testing.T, pool *pgxpool.Pool, table string) outbox.Outbox {
 	return o
 }
 
-// message is a reply as SkyNotify writes one (ADR-0106).
+// message is a reply to an account erasure request as SkyNotify writes one
+// (ADR-0106).
 func message(t *testing.T, id string) outbox.Message {
 	t.Helper()
 	m, err := outbox.NewMessage(context.Background(), reply(id))

@@ -24,8 +24,8 @@ type metrics struct {
 	waits  []string
 	delays map[[2]string]int64
 	dlq    map[[2]string]int64
-	// legacies counts deliveries in a legacy envelope, by queue (ADR-0071,
-	// 2026-12-04 addendum: the migration's last step waits for none).
+	// legacies counts deliveries in a legacy envelope, by queue: the migration's
+	// last step waits until there are none (ADR-0071).
 	legacies map[string]int64
 }
 

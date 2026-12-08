@@ -9,7 +9,7 @@ import (
 )
 
 // The members a log line carries to tie it to its request and its trace
-// (the contract's §2.1, OpenTelemetry's log data model names).
+// (OpenTelemetry's log data model names).
 const (
 	RequestIDKey = "request_id"
 	TraceIDKey   = "trace_id"
@@ -31,8 +31,8 @@ type LogOptions struct {
 	AddSource bool
 }
 
-// NewLogHandler writes JSON log lines to w (os.Stdout: the contract's §2.1,
-// no files), one object per line:
+// NewLogHandler writes JSON log lines to w (os.Stdout, no files), one object
+// per line:
 //
 //	{"time":"2026-12-07T10:00:00.123Z","level":"info","msg":"...","service":"core-backend",...,"request_id":"...","trace_id":"...","span_id":"..."}
 //

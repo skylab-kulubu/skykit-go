@@ -1,13 +1,12 @@
 // Package outbox is the transactional outbox of a service's own messages on
-// RabbitMQ (ADR-0071's 2026-12-04 addenda, ADR-0106): the service writes a
+// RabbitMQ (ADR-0071, ADR-0106): the service writes a
 // message to its outbox table in the transaction of the change the message
 // reports (Insert), and a relay in every replica (Relay) publishes the rows
 // once that transaction has committed, with publisher confirms, and deletes
 // a row only after the broker confirmed it. A row the broker did not take
 // (no connection, a resource alarm, a nack, a return, no confirm in time)
 // stays and is tried again after a growing, jittered wait, from about 1 s to
-// 5 min; the relay never gives up on a row (ADR-0071's core.events addendum,
-// item 7): a row that cannot go shows as the outbox's oldest pending age,
+// 5 min; the relay never gives up on a row (ADR-0071): a row that cannot go shows as the outbox's oldest pending age,
 // which the watchdog alarms on.
 //
 // Delivery is at least once and in no guaranteed order: a row whose delete
@@ -104,7 +103,8 @@ type Message struct {
 	// ID is the message's id: a lower-case UUID, the CloudEvents id in
 	// Body and the AMQP message-id. A new one (UUIDv7) for a new message;
 	// a deterministic one (UUIDv5) when a repeat of the same work must be
-	// the same message (ADR-0106's replies), so a second Insert of it
+	// the same message (a service's reply to an account erasure request,
+	// ADR-0106), so a second Insert of it
 	// writes nothing.
 	ID string
 	// RoutingKey is the key it is published with
@@ -120,7 +120,7 @@ type Message struct {
 }
 
 // Event is a CloudEvent to send (CloudEvents 1.0, structured JSON mode,
-// ADR-0071 karar 5).
+// ADR-0071).
 type Event struct {
 	// ID is the CloudEvents id (Message.ID).
 	ID string

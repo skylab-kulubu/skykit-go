@@ -24,7 +24,7 @@ const tracerName = "github.com/skylab-kulubu/skykit-go/obs"
 const UnmatchedRoute = "unmatched"
 
 // DefaultSkip are the paths the middleware neither logs, traces nor
-// measures (the contract's §2.1): the health checks and the metrics route,
+// measures: the health checks and the metrics route,
 // asked every few seconds by machines (core's container check is
 // /v1/ready?gate=skip, SkyNotify's /ready?gate=skip; the query is not part
 // of the path).
