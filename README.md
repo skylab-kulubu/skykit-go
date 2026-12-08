@@ -4,7 +4,7 @@ SKY LAB'ın Go servislerinin (core-backend, skymail-backend, skynotify-backend) 
 
 Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/`) [skylab-kulubu/e-skylab](https://github.com/skylab-kulubu/e-skylab) deposundadır.
 
-> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.5.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `events` (the RabbitMQ consumer of Integration events, the confirmed publisher, delayed retries, TLS, the `skylab_events_*` families, W3C Trace Context through CloudEvents' `traceparent`), `events/outbox` (the transactional outbox and its confirmed relay), `obs` (OpenTelemetry tracing from the standard `OTEL_*` variables, exporter off without an endpoint; JSON `log/slog` lines with `request_id`, `trace_id`, `span_id`; the `X-Request-Id` rule; a Fiber v3 middleware with the access line and `http_server_request_duration_seconds`; an outgoing `http.RoundTripper`; Go runtime and process metrics; its own module `obs/zerologobs`, the same lines from zerolog), `testkit/postgres` and `testkit/rabbitmq` (a disposable PostgreSQL and RabbitMQ for tests). `v0.x`: the API may still change between minor versions. MIT licensed.
+> **English.** Shared Go packages of SKY LAB's services: one module, several packages, released with SemVer tags through the Go module proxy (`go get github.com/skylab-kulubu/skykit-go@v0.5.0`). Packages: `problem` (RFC 9457 problem details and application errors), `health` (readiness), `outboxmetrics` (the `skylab_outbox_*` Prometheus families), `events` (the RabbitMQ consumer of Integration events, the confirmed publisher, delayed retries, TLS, the `skylab_events_*` families, W3C Trace Context through CloudEvents' `traceparent`), `events/outbox` (the transactional outbox and its confirmed relay), `obs` (OpenTelemetry tracing from the standard `OTEL_*` variables, exporter off without an endpoint; JSON `log/slog` lines with `request_id`, `trace_id`, `span_id`; the `X-Request-Id` rule; a Fiber v3 middleware with the access line and `http_server_request_duration_seconds`; an outgoing `http.RoundTripper`; Go runtime and process metrics; its own module `obs/zerologobs`, the same lines from zerolog), `testkit/postgres` and `testkit/rabbitmq` (a disposable PostgreSQL and RabbitMQ for tests), and the module `pgmigrate` (golang-migrate at startup under an advisory lock; an older build starts on a newer schema without migrating, for rollbacks). `v0.x`: the API may still change between minor versions. MIT licensed.
 
 ## Paketler
 
@@ -16,6 +16,7 @@ Ekosistemin geneli (bağlam sözlüğü `CONTEXT.md`, mimari kararlar `docs/adr/
 | [`events`](events) | RabbitMQ olay altyapısı (ADR-0071): tüketici (servisin açtığı kuyrukları okur, olayı kaynağı ve kimliğiyle `consumed_events`'e işleyicinin işlemiyle aynı veritabanı işleminde yazar; tekrar teslim ikinci etki yapmaz), CloudEvents 1.0 (yapılı ve ikili kip), süreç içi ve gecikmeli yeniden deneme (bekleme kuyrukları, servisin yeniden deneme exchange'i), DLQ, yayıncı onaylı (publisher confirms, mandatory) ayrı yayın bağlantısı, kaynak alarmında bekletmeyen yayın, TLS (`RABBITMQ_TLS`, `RABBITMQ_CA_CERT_FILE`; zincir ve ad doğrulaması), `consumed_events` temizliği. Ölçüler her serviste `skylab_events_*`. | core `internal/events` (taşındı), skymail `internal/events` (kopya) |
 | [`events/outbox`](events/outbox) | İşlemsel giden kutusu (transactional outbox): servis kendi mesajını değişikliğin veritabanı işleminde tabloya yazar (`Insert`, yalnız `pgx.Tx`; aynı `id` ikinci kez yazılmaz, `ON CONFLICT DO NOTHING`: ADR-0106 cevaplarının belirlenimli kimliği; gövdede `traceparent` yoksa bağlamın span'i yazılır), CloudEvents gövdesini `NewMessage` kurar. Her kopyadaki aktarıcı (`Relay`) işlem kapandıktan sonra satırları `FOR UPDATE SKIP LOCKED` ile alır, `events.Publisher` ile onaylı (confirms, mandatory) yayımlar ve yalnız onaylananı siler; onaysız satır kalır ve titreşimli (jitter, d/2..d) üstel beklemeyle (d: 1 sn → 5 dk) yeniden denenir, vazgeçilmez; bağlantı kopukken aktarıcı bütünüyle bekler, hatanın düştüğü satır kendi beklemesini de üstüne alır (tek satırın kanal hatası giden kutusunu tıkamaz). Sıra garantisi yok (tüketici kimlikle eler, sıraya dayanmaz). Tablo `Schema` (servis göçüne kopyalar), birikim `outboxmetrics` ile (`Source`, `Metric`), aktarıcının sayaçları `skylab_outbox_published_total{outbox}`, `skylab_outbox_publish_failures_total{outbox,reason}`. | core `internal/coreevents/relay.go` (`core_event_outbox`; taşınmadı, ayrı iş); skymail `exchange_commands` aktarıcısı |
 | [`obs`](obs) | Gözlemlenebilirlik sözleşmesi (iç gözlemlenebilirlik tasarımı §2): `Setup` OpenTelemetry iz sağlayıcısını `OTEL_*` ortam değişkenlerinden kurar (yalnız W3C `traceparent`, baggage yok; uç tanımlı değilse dışa aktarıcı yok, hiçbir bağlantı yok, span kimlikleri yine üretilir). `NewLogHandler` JSON log satırı (`time` UTC ms, `level` küçük harf, `msg`, `service`, bağlamdan `request_id`, `trace_id`, `span_id`); zerolog kullanan servis ayrı modül `obs/zerologobs`'u kullanır (aynı alanlar; kanca `IDsFrom` ile). `NewHTTP(...).Middleware()` Fiber v3 ara katmanı: `X-Request-Id` (yalnız `^[A-Za-z0-9._-]{1,128}$` kabul, yoksa üretilir), gelen `traceparent`, sunucu span'i, tek erişim satırı, `http_server_request_duration_seconds{method,route,status_code}` ve `http_server_active_requests`; eşleşmeyen rota `unmatched`. `Transport` giden istekte istemci span'i, `traceparent` ve `X-Request-Id`. `RuntimePrometheus` `go_*` ve `process_*` aileleri. | core `log`, skymail/skynotify zerolog ve `requestid` ara katmanı |
+| [`pgmigrate`](pgmigrate) (ayrı modül) | golang-migrate göçlerini açılışta uygular: sürüm okunmadan önce alınan danışma kilidi (`pg_try_advisory_lock`, başka görev göç ederken bekler), gömülü en yeni sürüm (`Latest`), DATABASE_URL'deki `pool_*` ayarlarını göç bağlantısından çıkarır, sürümsüz şemada servisin doğruladığı başlangıç sürümü (`BaselineVersion`). **Geri dönüş:** veritabanı sürümü yapının gömülü en yeni göçünden büyük ve dirty değilse hiçbir şey uygulamadan açılır, `Result.Ahead` ile bildirir (servis iki sürümle uyarı yazar; genişletme–daraltma kuralı, ADR-0103 karar 7). Dirty sürüm ya da yapıda olmayan daha küçük sürüm bugünkü gibi durdurur. core'un kendi göç motoru var; bu yüzden ayrı modül. | skymail, skynotify `internal/migrations/runner.go` |
 | [`testkit/postgres`](testkit/postgres) | Testler için tek kullanımlık PostgreSQL: testin kendi kabı (`docker run`, veri tmpfs'te, kap `-v` ile silinir) ya da ortamın gösterdiği sunucuda testin kendi veritabanı. Docker yoksa test atlanır. | core, skymail, skynotify `internal/testpostgres` |
 | [`testkit/rabbitmq`](testkit/rabbitmq) | Testler için tek kullanımlık RabbitMQ 4 (Keycloak testleriyle aynı imaj ve özet): düz AMQP ve TLS dinleyicisi (platformunki gibi iki katmanlı CA'dan sertifika), yönetici kanalı, `rabbitmqctl`, kullanıcı ekleme. Docker yoksa test atlanır. | core, skymail `internal/testrabbitmq` |
 
@@ -188,6 +189,24 @@ func TestBroker(t *testing.T) {
 	broker.AddUser(t, "skymail_test", "parola", "^$", `^skymail\.retry$`, `^skymail\.[a-z]+$`)
 	admin := broker.Admin(t)
 	// ...
+}
+```
+
+Açılışta göç (ayrı modül; etiketi `pgmigrate/vX.Y.Z`):
+
+```go
+import "github.com/skylab-kulubu/skykit-go/pgmigrate" // go get github.com/skylab-kulubu/skykit-go/pgmigrate@v0.7.0
+
+result, err := pgmigrate.Run(ctx, pgmigrate.Options{
+	DatabaseURL: cfg.DatabaseURL,
+	Migrations:  dbmigrations.Files, // embed.FS: *.up.sql, *.down.sql
+	LockName:    "skymail-backend migrations",
+})
+if errors.Is(err, pgmigrate.ErrUnversionedSchema) {
+	// servisin kendi metni
+}
+if result.Ahead { // eski yapı yeni şemada: hiçbir göç uygulanmadı
+	log.Warn().Uint("version", result.Version).Uint("embedded_version", result.Latest).Msg("...")
 }
 ```
 

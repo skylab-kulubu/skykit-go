@@ -39,3 +39,5 @@ SOFTWARE.
 | `problem/problem_test.go` | `problem_json_test.go` | uyarlama |
 | `testkit/postgres/postgres_internal_test.go` | `internal/testpostgres/postgres_test.go` | uyarlama |
 | `testkit/postgres/postgres_test.go` | `internal/testpostgres/volume_test.go` | uyarlama |
+| `pgmigrate/pgmigrate.go` | `internal/migrations/runner.go` (`9e7cbf195`) | uyarlama (servise özgü ad ve başlangıç doğrulaması parametre; daha yeni şemada açılış eklendi) |
+| `pgmigrate/pgmigrate_test.go` | `internal/migrations/lock_test.go`, `internal/migrations/runner_test.go` (`9e7cbf195`) | uyarlama |
