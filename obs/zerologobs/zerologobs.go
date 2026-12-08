@@ -1,6 +1,5 @@
-// Package zerologobs writes a zerolog service's log lines to the contract of
-// the internal observability design of 2026-12-07, §2.1, as obs's slog
-// handler does for a slog service:
+// Package zerologobs writes a zerolog service's log lines in the same shape
+// as obs's slog handler does for a slog service:
 //
 //	{"time":"2026-12-07T10:00:00.123Z","level":"info","service":"skymail-backend","request_id":"...","trace_id":"...","span_id":"...","msg":"..."}
 //
@@ -75,8 +74,8 @@ func levelName(level zerolog.Level) string {
 	return "error"
 }
 
-// New is a service's logger: Configure, then JSON lines to w (os.Stdout:
-// the contract's §2.1, no files) with time, service and Hook. service is
+// New is a service's logger: Configure, then JSON lines to w (os.Stdout,
+// no files) with time, service and Hook. service is
 // the name when OTEL_SERVICE_NAME is not set.
 func New(w io.Writer, service string) zerolog.Logger {
 	Configure()

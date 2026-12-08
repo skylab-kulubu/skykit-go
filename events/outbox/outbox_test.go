@@ -76,7 +76,7 @@ func spanContext() context.Context {
 	}))
 }
 
-// reply is ADR-0106's reply as SkyNotify sends it.
+// reply is SkyNotify's reply to an account erasure request (ADR-0106).
 func reply(id string) outbox.Event {
 	return outbox.Event{
 		ID: id, Source: "https://notify.yildizskylab.com",

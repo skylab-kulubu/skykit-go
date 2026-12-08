@@ -61,9 +61,9 @@ type Event struct {
 	// Queue it arrived on, and whether the broker delivered it before.
 	Queue       string
 	Redelivered bool
-	// Legacy is an event in a name or format the ADR-0071 2026-12-04
-	// addendum retires (Keycloak's body without CloudEvents headers, Forms'
-	// /forms and forms.* names): still read, counted
+	// Legacy is an event in an old name or format that the move to
+	// CloudEvents retires (ADR-0071): Keycloak's body without CloudEvents
+	// headers, Forms' /forms and forms.* names. Still read, counted
 	// (skylab_events_legacy_envelope_total) and logged until the migration's
 	// last step drops it.
 	Legacy bool
@@ -154,9 +154,8 @@ type cloudEvent struct {
 	TraceParent json.RawMessage `json:"traceparent"`
 }
 
-// DecodeCloudEvent reads a CloudEvents 1.0 event (ADR-0071 §5 and its
-// 2026-12-04 addendum) in either content mode of the CloudEvents AMQP
-// binding, which the receiver tells apart by the AMQP content-type:
+// DecodeCloudEvent reads a CloudEvents 1.0 event (ADR-0071) in either
+// content mode of the CloudEvents AMQP binding, which the receiver tells apart by the AMQP content-type:
 //   - structured: the content-type is application/cloudevents+json (or
 //     absent and the message has no CloudEvents headers), the body is the
 //     JSON event format;

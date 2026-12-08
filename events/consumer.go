@@ -17,7 +17,8 @@ import (
 
 const (
 	// DefaultPrefetch is how many unacked deliveries the broker hands one
-	// queue's channel (ADR-0071: 20; low volume, a database write each).
+	// queue's channel: 20 (ADR-0071 asks for a bounded prefetch; low volume,
+	// a database write each).
 	DefaultPrefetch = 20
 	// DefaultConcurrency is how many of them are handled at once. Each
 	// holds a database connection for its transaction, and a service's

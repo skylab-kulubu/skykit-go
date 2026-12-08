@@ -1,10 +1,9 @@
-// Package obs is the observability every SKY LAB Go service has alike (the
-// internal observability design of 2026-12-07, §2): JSON log lines that
-// carry the request's and the trace's ids, the X-Request-Id rule, W3C
-// Trace Context on HTTP (and, through the events package, on RabbitMQ),
-// OpenTelemetry tracing configured from the standard OTEL_* environment
-// variables, and the HTTP RED metrics and the Go runtime's and the
-// process's families on the service's Prometheus route.
+// Package obs is the observability every SKY LAB Go service has alike:
+// JSON log lines that carry the request's and the trace's ids, the
+// X-Request-Id rule, W3C Trace Context on HTTP (and, through the events
+// package, on RabbitMQ), OpenTelemetry tracing configured from the standard
+// OTEL_* environment variables, and the HTTP RED metrics and the Go
+// runtime's and the process's families on the service's Prometheus route.
 //
 // A service wires it at start:
 //

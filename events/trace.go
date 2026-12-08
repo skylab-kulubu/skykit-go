@@ -13,7 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Trace Context on RabbitMQ (the observability design of 2026-12-07, §2.3):
+// Trace Context on RabbitMQ:
 // a publisher puts the span of its context into the message as the
 // CloudEvents traceparent extension when the message carries none, and the
 // consumer handles each event in a consumer span whose parent is the

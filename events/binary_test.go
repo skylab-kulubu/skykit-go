@@ -11,8 +11,8 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-// A CloudEvent in the AMQP binding's binary mode (ADR-0071, 2026-12-04
-// addendum): the attributes are headers, the body is the data.
+// A CloudEvent in the AMQP binding's binary mode (ADR-0071): the
+// attributes are headers, the body is the data.
 func binaryHeaders(extra map[string]any) map[string]any {
 	h := map[string]any{
 		"cloudEvents_specversion": "1.0",
