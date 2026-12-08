@@ -230,10 +230,24 @@ func TestRunRefusesABaselineItCannotUse(t *testing.T) {
 	}
 }
 
-func TestRunNeedsALockName(t *testing.T) {
-	_, err := pgmigrate.Run(context.Background(), pgmigrate.Options{DatabaseURL: "postgres://localhost/x", Migrations: newer})
-	if err == nil || !strings.Contains(err.Error(), "LockName") {
-		t.Fatalf("err = %v", err)
+func TestRunNeedsItsOptions(t *testing.T) {
+	for want, opts := range map[string]pgmigrate.Options{
+		"LockName":   {DatabaseURL: "postgres://localhost/x", Migrations: newer},
+		"Migrations": {DatabaseURL: "postgres://localhost/x", LockName: lockName},
+	} {
+		if _, err := pgmigrate.Run(context.Background(), opts); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("without %s: %v", want, err)
+		}
+	}
+}
+
+// A build that embeds no migration is not an older build of the service:
+// it does not start on a versioned database.
+func TestRunRefusesABuildWithoutMigrationsOnAVersionedDatabase(t *testing.T) {
+	db := fixture.StartDatabase(t)
+	run(t, db.URL, older)
+	if _, err := pgmigrate.Run(context.Background(), options(db.URL, fstest.MapFS{})); err == nil {
+		t.Fatal("a build without migrations started on version 2")
 	}
 }
 

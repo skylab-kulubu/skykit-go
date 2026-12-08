@@ -16,7 +16,13 @@
 // 7), so the older code works on the newer schema; Run applies nothing,
 // changes nothing and reports it (Result.Ahead) for the service to log. A
 // dirty version, or a version below the newest embedded one that the build
-// does not have, still stops startup: it needs a person.
+// does not have, still stops startup: it needs a person. So does a build
+// that embeds no migration at all.
+//
+// "Newer" is the version number alone: golang-migrate keeps only the
+// current version, so a build's migrations numbered between its newest and
+// the database's are taken as applied. Releases keep migrations in order
+// (a new one is numbered above production's), which makes that hold.
 package pgmigrate
 
 import (
@@ -92,6 +98,9 @@ type Result struct {
 // ends) for a process that holds it; once it holds the lock it is not cut
 // off by ctx, so a migration is never left half done by a stop signal.
 func Run(ctx context.Context, opts Options) (Result, error) {
+	if opts.Migrations == nil {
+		return Result{}, errors.New("pgmigrate: Options.Migrations is required")
+	}
 	if opts.LockName == "" {
 		return Result{}, errors.New("pgmigrate: Options.LockName is required")
 	}
@@ -134,7 +143,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if dirty {
 		return Result{}, fmt.Errorf("database migration version %d is dirty; manual recovery is required", version)
 	}
-	if versionErr == nil && version > latest {
+	if versionErr == nil && latest > 0 && version > latest {
 		return Result{Version: version, Latest: latest, Ahead: true}, nil
 	}
 	if errors.Is(versionErr, migrate.ErrNilVersion) {
