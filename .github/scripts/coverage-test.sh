@@ -55,17 +55,22 @@ expect_report() {
 }
 
 expect_incomplete() {
-  if bash "$report" > output 2>&1 || [[ -s output ]]; then
-    echo "Incomplete data must not produce a report or disclose test output" >&2
+  if bash "$report" > output 2> diagnostic || [[ -s output ]]; then
+    echo "Incomplete data must not produce a report" >&2
+    exit 1
+  fi
+  if ! grep -Eq "^Coverage unavailable at $1 after [0-9]+s[.]$" diagnostic ||
+      grep -Eq 'private|fixture|\.go|[0-9a-f]{40}' diagnostic; then
+    echo "Missing or unsafe diagnostic for $1" >&2
     exit 1
   fi
 }
 
 # Missing or wrong base, shallow checkout, different PR head.
-BASE_SHA='' expect_incomplete
-CHECKED_OUT="$HEAD_SHA" expect_incomplete
-PARENTS="$MERGE_SHA" expect_incomplete
-PARENTS="$MERGE_SHA $BASE_SHA $MERGE_SHA" expect_incomplete
+BASE_SHA='' expect_incomplete 'checkout SHA'
+CHECKED_OUT="$HEAD_SHA" expect_incomplete 'base checkout'
+PARENTS="$MERGE_SHA" expect_incomplete 'merge parents'
+PARENTS="$MERGE_SHA $BASE_SHA $MERGE_SHA" expect_incomplete 'merge parents'
 
 # A change to tests alone can increase or decrease coverage.
 cat > candidate/extra_test.go <<'GO'
@@ -81,11 +86,27 @@ expect_report '6/10 | %60.00' '6/10 | %60.00' '+0.00'
 
 for action in Skip Fatal; do
   printf 'package fixture\nimport "testing"\nfunc TestIncomplete(t *testing.T) { t.%s("private output") }\n' "$action" > base/bad_test.go
-  expect_incomplete
+  if [[ "$action" == Skip ]]; then
+    expect_incomplete 'base root skipped test'
+  else
+    expect_incomplete 'base root failed test'
+  fi
 done
 echo 'broken Go' > base/bad_test.go
-expect_incomplete
+expect_incomplete 'base root build'
 rm base/bad_test.go
 mv candidate/pgmigrate/go.mod "$tmp/missing.mod"
-expect_incomplete
+expect_incomplete 'candidate pgmigrate module'
+
+# A command that exits successfully without a usable profile is still a failure.
+cat > bin/go <<'GO'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == -coverprofile=* ]]; then
+    printf 'mode: set\nprivate.go:1.1,2.2 1 1\nprivate\n' > "${arg#*=}"
+  fi
+done
+GO
+chmod +x bin/go
+expect_incomplete 'base root profile'
 echo "Coverage report tests passed"

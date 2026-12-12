@@ -194,13 +194,19 @@ jobs:
           cache: false
       - name: Compare Go statement coverage
         id: report
-        continue-on-error: true
+        shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_SHA: ${{ github.sha }}
           GOFLAGS: -p=2
-        run: bash candidate/.github/scripts/coverage.sh >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -euo pipefail
+          report=$(bash candidate/.github/scripts/coverage.sh)
+          [[ -n "$report" ]] || { echo "::error::Empty coverage report"; exit 1; }
+          printf '%s\n' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Explain incomplete coverage
         if: ${{ !cancelled() && steps.report.outcome != 'success' }}
-        run: echo 'Go test kapsamı ölçülemedi. İki sürümde de tüm testlerin çalışması gerekir. Bu rapor birleştirmeyi engellemez.' >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo '::warning::Go test kapsamı ölçülemedi.'
+          echo 'İki sürümde de tüm testler tamamlandığında Go test kapsamı hesaplanabilir. Bu rapor birleştirmeyi engellemez.' >> "$GITHUB_STEP_SUMMARY"
