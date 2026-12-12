@@ -17,10 +17,15 @@ cat > bin/git <<'GIT'
 case "$*" in
   '-C base rev-parse HEAD') echo "${CHECKED_OUT:-$BASE_SHA}" ;;
   '-C candidate rev-list --parents -1 HEAD') echo "${PARENTS:-$MERGE_SHA $BASE_SHA $HEAD_SHA}" ;;
+  '-C base grep -qE '*)
+    [[ "$6" == "$BASE_SHA" && "$7" == -- && "$8" == '*_test.go' ]] || exit 2
+    grep -qE "$5" "$RUNNER_TEMP/allowed"
+    ;;
   *) exit 2 ;;
 esac
 GIT
 chmod +x bin/git
+printf 'func %s(t *testing.T) {\n' TestValue TestKnown TestToken TestRuntimePrometheus > allowed
 export PATH="$tmp/bin:$PATH"
 
 # Root: 3/4 statements, including three on a single line. Submodules: 1/1
@@ -39,7 +44,10 @@ for tree in base candidate; do
     cat > "$dir/value_test.go" <<'GO'
 package fixture
 import "testing"
-func TestValue(t *testing.T) { if value() != 2 { t.Fatal("wrong value") } }
+func TestValue(t *testing.T) {
+  println("--- SKIP: TestValue (0.00s)")
+  if value() != 2 { t.Fatal("wrong value") }
+}
 GO
   done
   echo 'func extra() int { return 3 }' >> "$tree/value.go"
@@ -97,6 +105,30 @@ expect_incomplete 'base root build'
 rm base/bad_test.go
 mv candidate/pgmigrate/go.mod "$tmp/missing.mod"
 expect_incomplete 'candidate pgmigrate module'
+
+# Ignore printed failures, dynamic subtest labels and secret-like names.
+cat > base/bad_test.go <<'GO'
+package fixture
+import "testing"
+func TestKnown(t *testing.T) {
+  println("--- FAIL: TestValue (0.00s)")
+  t.Run("private", func(t *testing.T) { t.Fatal("private output") })
+}
+GO
+expect_incomplete 'base root failed test TestKnown'
+sed 's/TestKnown/TestToken/' base/bad_test.go > tmp.go
+mv tmp.go base/bad_test.go
+expect_incomplete 'base root failed test'
+rm base/bad_test.go
+
+# Only the known package, root and exact testing.T error select this category.
+printf 'module github.com/skylab-kulubu/skykit-go\n\ngo 1.22\n' > base/go.mod
+cat > base/obs/runtime_test.go <<'GO'
+package obs
+import "testing"
+func TestRuntimePrometheus(t *testing.T) { t.Error("process_cpu_seconds_total = 0") }
+GO
+expect_incomplete 'base root failed test TestRuntimePrometheus CPU counter'
 
 # A command that exits successfully without a usable profile is still a failure.
 cat > bin/go <<'GO'

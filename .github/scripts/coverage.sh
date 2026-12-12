@@ -4,10 +4,40 @@ set -euo pipefail
 export LC_ALL=C GOTOOLCHAIN=local GOWORK=off
 SECONDS=0
 fail() {
-  # Only fixed stage names, never source, profile lines or test output.
+  # Only fixed stages and a root test declared on the trusted base.
   printf 'Coverage unavailable at %s after %ss.\n' "$1" "$SECONDS" >&2
   exit 1
 }
+
+# Read Go events, never a test's imitation of a failure in its output.
+# Subtests can include user data. Only one unambiguous, short root name
+# from the base commit may leave the runner.
+test_failure() {
+  local name
+  if jq -ne 'any(inputs; .Action == "build-fail" or .FailedBuild)' "$work/tests.json" >/dev/null 2>&1; then
+    fail "$stage build"
+  fi
+  name=$(jq -nr '
+    [limit(2; inputs | select(.Action == "fail" and .Test and (.Test | contains("/") | not)) | .Test)]
+    | select(length == 1) | .[0]
+    | select(test("^Test[A-Z][A-Za-z0-9]{1,63}\\z") and
+        (test("secret|token|pass(word|phrase|wd)|credential|apikey|privatekey|bearer|jwt"; "i") | not))
+  ' "$work/tests.json" 2>/dev/null) || fail "$stage go test"
+  if [[ -n "$name" ]] && git -C base grep -qE "^func $name\(t \*testing[.]T\)" "$BASE_SHA" -- '*_test.go' 2>/dev/null; then
+    if [[ "$name" == TestRuntimePrometheus ]] && jq -ne '
+      any(inputs; .Action == "output" and .OutputType == "error" and
+        .Package == "github.com/skylab-kulubu/skykit-go/obs" and .Test == "TestRuntimePrometheus" and
+        (.Output | test("^[ \\t]*runtime_test[.]go:[0-9]+: process_cpu_seconds_total = 0\\n?\\z")))
+    ' "$work/tests.json" >/dev/null 2>&1; then
+      fail "$stage failed test $name CPU counter"
+    fi
+    fail "$stage failed test $name"
+  fi
+  if jq -ne 'any(inputs; .Action == "fail" and .Test)' "$work/tests.json" >/dev/null 2>&1; then fail "$stage failed test"; fi
+  if jq -ne 'any(inputs; .Action == "output" and (.Output | startswith("panic: test timed out after ")))' "$work/tests.json" >/dev/null 2>&1; then fail "$stage timeout"; fi
+  fail "$stage go test"
+}
+
 for sha in "${BASE_SHA:-}" "${HEAD_SHA:-}" "${MERGE_SHA:-}"; do
   [[ "$sha" =~ ^[0-9a-f]{40}$ && "$sha" != 0000000000000000000000000000000000000000 ]] || fail 'checkout SHA'
 done
@@ -30,14 +60,12 @@ for tree in base candidate; do
     profile="$work/$tree-$n.out"
     if ! (
       cd "$tree/$module" || exit 1
-      go test -mod=readonly -count=1 -timeout 10m -v -covermode=set -coverprofile="$profile" ./...
-    ) > "$work/tests.log" 2>&1; then
-      if grep -q 'panic: test timed out' "$work/tests.log"; then fail "$stage timeout"; fi
-      if grep -Eq '^[[:space:]]*--- FAIL:' "$work/tests.log"; then fail "$stage failed test"; fi
-      if grep -Eq '\[(build|setup) failed\]' "$work/tests.log"; then fail "$stage build"; fi
-      fail "$stage go test"
+      go test -mod=readonly -count=1 -timeout 10m -json -covermode=set -coverprofile="$profile" ./...
+    ) > "$work/tests.json" 2> "$work/build.log"; then
+      test_failure
     fi
-    awk '/^[[:space:]]*--- SKIP:/ { exit 1 }' "$work/tests.log" || fail "$stage skipped test"
+    # A package with no tests can still contribute uncovered statements.
+    jq -ne 'all(inputs; .Action != "skip" or .Test == null)' "$work/tests.json" >/dev/null 2>&1 || fail "$stage skipped test"
 
     # Each block records a statement count and a hit bit. A source line
     # can span multiple blocks. Never average file or package percentages.
