@@ -1,6 +1,8 @@
 package obs
 
 import (
+	"fmt"
+	"math"
 	"runtime"
 	"strconv"
 	"strings"
@@ -8,26 +10,57 @@ import (
 	"time"
 )
 
-// samples reads a text exposition's sample lines without labels.
-func samples(out string) map[string]float64 {
+// runtimeSamples reads the runtime's unlabelled, finite samples.
+func runtimeSamples(out string) (map[string]float64, error) {
 	got := map[string]float64{}
 	for line := range strings.SplitSeq(out, "\n") {
 		if line == "" || strings.HasPrefix(line, "#") || strings.Contains(line, "{") {
 			continue
 		}
 		name, value, _ := strings.Cut(line, " ")
-		got[name], _ = strconv.ParseFloat(value, 64)
+		n, err := strconv.ParseFloat(value, 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, fmt.Errorf("invalid sample %q", line)
+		}
+		got[name] = n
 	}
-	return got
+	// A new process may not have consumed a full CPU tick yet.
+	if cpu, present := got["process_cpu_seconds_total"]; !present || cpu < 0 {
+		return nil, fmt.Errorf("process_cpu_seconds_total = %v (present %t)", cpu, present)
+	}
+	return got, nil
+}
+
+func TestRuntimeSamplesCPU(t *testing.T) {
+	for _, tc := range []struct {
+		line  string
+		valid bool
+	}{
+		{"process_cpu_seconds_total 0", true},
+		{"process_cpu_seconds_total 0.01", true},
+		{"process_start_time_seconds 1", false},
+		{"process_cpu_seconds_total bad", false},
+		{"process_cpu_seconds_total -1", false},
+		{"process_cpu_seconds_total NaN", false},
+		{"process_cpu_seconds_total +Inf", false},
+		{"process_cpu_seconds_total -Inf", false},
+	} {
+		if _, err := runtimeSamples(tc.line); (err == nil) != tc.valid {
+			t.Errorf("%q returned %v, want valid %t", tc.line, err, tc.valid)
+		}
+	}
 }
 
 func TestRuntimePrometheus(t *testing.T) {
 	out := RuntimePrometheus()
-	got := samples(out)
+	got, err := runtimeSamples(out)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{
 		"go_goroutines", "go_threads", "go_sched_gomaxprocs_threads", "go_memstats_alloc_bytes", "go_memstats_sys_bytes",
 		"go_memstats_heap_inuse_bytes", "go_memstats_heap_objects", "go_memstats_mallocs_total", "go_memstats_next_gc_bytes",
-		"process_cpu_seconds_total", "process_start_time_seconds", "process_max_fds",
+		"process_start_time_seconds", "process_max_fds",
 	} {
 		if got[name] <= 0 {
 			t.Errorf("%s = %v", name, got[name])
