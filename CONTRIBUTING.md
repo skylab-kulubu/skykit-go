@@ -25,6 +25,7 @@ go test -race ./...
 ```
 
 - Her değişiklik testle gelir. Veritabanı testleri `testkit/postgres` ile Docker'da kendi kaplarını açar; Docker yoksa atlanır, CI'da atlanan test kırmızıdır.
+- Her PR'da `Checks` koşusunun `coverage` özeti, taban ile PR'ın birleşmiş halini aynı Go sürümünde karşılaştırır. Her paket için kendi testlerinin çalıştırdığı Go ifadeleri sayılır. Özet, ana modül ile `obs/zerologobs` ve `pgmigrate` için toplam kapsamı ve farkı yüzde puanla gösterir. `tools` kapsam dışıdır. Bir test atlanırsa veya ölçüm tamamlanamazsa yüzde yayımlanmaz. Kapsam eşiği yoktur. İncelemede yeni kodun testlerine bakın.
 - Denetimler yerelde de koşar:
 
 ```bash
@@ -32,6 +33,7 @@ gofmt -l .
 go vet ./...
 go tool -modfile=tools/go.mod staticcheck ./...
 go tool -modfile=tools/go.mod govulncheck ./...
+bash .github/scripts/coverage-test.sh
 ```
 
 ## Bir servisle birlikte geliştirmek
